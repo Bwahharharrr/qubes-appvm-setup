@@ -99,11 +99,13 @@ voice.main()
   assert not srv.requests
   print('Enter to stop, accidental duplicate ignored, no request')
   key(b'\r')
-  wait('received your voice message')
-  verify(srv,watch,voice.inputs(pcm)[1]['url'])
-  assert len(srv.requests)==1
+  wait('Checking a test voice message for the terminal.',timeout=18)
+  assert len(srv.requests)==1, 'Destination acted before the preview'
+  wait('received your transcript',timeout=10)
+  verify(srv,watch,voice.encode(pcm,False)['url'])
+  assert len(srv.requests)==2
   assert not (D/'pane-input').exists() and not command('list-buffers')
-  print('Explicit second Enter submits once, no tmux buffers, no composer keystrokes')
+  print('Explicit second Enter delivers only the displayed transcript, no tmux buffers, no composer keystrokes')
  finally:
   command('kill-server')
   p.wait(timeout=3)

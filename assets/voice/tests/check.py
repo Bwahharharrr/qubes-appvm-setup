@@ -24,8 +24,38 @@ require(device in {s.split()[1] for s in sources.splitlines() if s.strip()},
 require(not device.endswith('.monitor'), 'Choose a microphone, not a playback monitor.')
 print('Capture source present:',device,'(check permission and real signal separately)')
 pcm=bytes(voice.BPS*92)
-require(voice.inputs(pcm)[1]['url'].startswith('data:audio/ogg;base64,T2dnUw'), 'Check ffmpeg and libopus.')
+require(voice.encode(pcm,True)['url'].startswith('data:audio/ogg;base64,T2dnUw'), 'Check ffmpeg and libopus.')
 print('92-second synthetic recording encoded locally.')
+
+# Bad output can never be handed to a working thread.
+for bad in ("", "{}", "raw reply", '{"transcript":""}', '{"transcript":"[unclear]"}',
+            '{"transcript":"x","extra":true}', json.dumps({"transcript":"bad"+chr(27)+"[J"})):
+    try:
+        voice.transcript_result({"status":"completed","items":[dict(type="agentMessage",text=bad)]})
+    except voice.Problem:
+        continue
+    raise SystemExit("Malformed or silent transcript accepted")
+with patch.object(voice,"Client") as client:
+    fake=client.return_value.__enter__.return_value
+    fake.call.return_value=dict(thread={"id":"temporary","ephemeral":True},isolatedDynamicTools=False)
+    try:
+        voice.transcribe_clip(dict(id="test",model="demo",modelProvider="loopback"),{})
+    except voice.Problem:
+        pass
+    else:
+        raise SystemExit("Unisolated thread accepted")
+    require([call.args[0] for call in fake.call.call_args_list]==["thread/start","thread/unsubscribe"],
+            "Audio sent without isolation")
+print("Silence, invalid output and missing isolation blocked.")
+
+# A multi-clip note must have one ordered transcript or no delivery.
+with patch.object(voice,"CLIP",4), patch.object(voice,"Client"), patch.object(voice,"checked_chat"), patch.object(voice,"transcribe_clip",side_effect=["one","two"]):
+    require(voice.transcribe(None,None,None,b"01234567",lambda *_:None)=="one\n\ntwo",
+            "Clips were not joined in order.")
+with patch.object(voice,"transcribe",return_value="Only a preview"), patch.object(voice,"preview",return_value=False), patch.object(voice,"send_text") as send, patch.object(voice,"show"):
+    require(not voice.submit("%1",None,dict(id="x",cwd="/tmp"),b"00"),"Preview cancel failed")
+    send.assert_not_called()
+print("Ordered clips and preview cancellation verified.")
 
 # Block every actual request here. Simulate a pane change before send.
 with patch.object(voice,'Client') as client, patch.object(voice,'target',return_value='changed'):
@@ -33,7 +63,7 @@ with patch.object(voice,'Client') as client, patch.object(voice,'target',return_
     stub=client.return_value.__enter__.return_value
     stub.confirm.return_value=chat
     try:
-        voice.send('%1','original',chat,pcm[:voice.BPS])
+        voice.send_text('%1','original',chat,'synthetic',lambda *_:None)
     except voice.Problem as err:
         require('target changed' in str(err),str(err))
     else:
@@ -44,6 +74,9 @@ print('Changed pane prevented delivery.')
 with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['codex','app-server','generate-json-schema','--experimental','--out',tmp],check=True)
     schema=json.loads((Path(tmp)/'v2/TurnStartParams.json').read_text())
+    thread=json.loads((Path(tmp)/'v2/ThreadStartParams.json').read_text())
+    require('isolatedDynamicTools' in thread['properties'] and 'outputSchema' in schema['properties'],
+            'Update Codex for isolated transcription before enabling.')
     variants=schema['definitions']['UserInput']['oneOf']
     require(any('audio' in v.get('properties',{}).get('type',{}).get('enum',[]) and
                 any('url' in item.get('properties',{}) for item in v.get('anyOf',[])) for v in variants),

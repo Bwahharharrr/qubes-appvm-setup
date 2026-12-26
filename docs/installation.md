@@ -101,11 +101,11 @@ Run these from the checkout after installation. The tests leave the user's live 
 | Desktop | Runs the installed launcher command and a second XFCE terminal on an isolated X server. Both join the same session. With Xephyr a small test window may appear. |
 | Zoom | On a private X display, zoom in, out and reset. Resize the window and attach another client. Restart XFCE and tmux and verify the saved level. |
 | Clipboard | A synthetic selection reaches both X selections on a separate test display. Ordinary and named buffers leave them unchanged. |
-| Voice | Checks the installed scripts, device name, capabilities, meter, playback, cancellation and one confirmed synthetic send to a disposable loopback endpoint. Run it with a signed-in compatible Codex session open. It reads local model and thread metadata. No microphone capture or real chat submission occurs. |
+| Voice | Checks the installed scripts, device name, capabilities, meter, playback, cancellation and a synthetic recording at a disposable loopback endpoint. The test verifies isolated transcription, the preview and a single text submission in that order. Verify recognition separately with a live voice note. Run it with a signed-in compatible Codex session open. It reads local model and thread metadata. No microphone capture or real chat submission occurs. |
 
 The workspace test normally installs a fresh wheel in a disposable home. To reuse a verified local installation, set `QVM_TEST_LIB="$HOME/.local/opt/codex-dictation/direct/lib"` for the test process.
 
-**User acceptance.** Select harmless text in Codex and paste it into a local editor. Scroll the transcript and a long shell output. Open a second terminal and confirm it sees the same window. Press Fn+F8, record a pause, replay, then discard. Only send another voice message if you want that recording in the chat. To check persistence after a real restart, save work, run `~/.local/bin/qubes-workspace save`, then shut down normally. The next graphical start should reopen the workspace.
+**User acceptance.** Select harmless text in Codex and paste it into a local editor. Scroll the transcript and a long shell output. Open a second terminal and confirm it sees the same window. Press Fn+F8, record a pause, replay, then discard. After confirmation a temporary transcription turn receives audio and the selected chat receives the displayed text. Verify the transcript appears before work begins. To check persistence after a real restart, save work, run `~/.local/bin/qubes-workspace save`, then shut down normally. The next graphical start should reopen the workspace.
 
 ## Rollback
 
