@@ -52,7 +52,7 @@ print("Silence, invalid output and missing isolation blocked.")
 with patch.object(voice,"CLIP",4), patch.object(voice,"Client"), patch.object(voice,"checked_chat"), patch.object(voice,"transcribe_clip",side_effect=["one","two"]):
     require(voice.transcribe(None,None,None,b"01234567",lambda *_:None)=="one\n\ntwo",
             "Clips were not joined in order.")
-with patch.object(voice,"transcribe",return_value="Only a preview"), patch.object(voice,"preview",return_value=False), patch.object(voice,"send_text") as send, patch.object(voice,"show"):
+with patch.object(voice,"transcribe",return_value="Only a preview"), patch.object(voice,"preview",return_value=False), patch.object(voice,"deliver") as send, patch.object(voice,"show"):
     require(not voice.submit("%1",None,dict(id="x",cwd="/tmp"),b"00"),"Preview cancel failed")
     send.assert_not_called()
 print("Ordered clips and preview cancellation verified.")
@@ -63,7 +63,7 @@ with patch.object(voice,'Client') as client, patch.object(voice,'target',return_
     stub=client.return_value.__enter__.return_value
     stub.confirm.return_value=chat
     try:
-        voice.send_text('%1','original',chat,'synthetic',lambda *_:None)
+        voice.send_direct('%1','original',chat,pcm[:voice.BPS],lambda *_:None)
     except voice.Problem as err:
         require('target changed' in str(err),str(err))
     else:

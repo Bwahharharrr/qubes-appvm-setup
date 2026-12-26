@@ -1,4 +1,4 @@
-# Transcript-first voice messages in Codex with tmux and Qubes
+# Voice messages and in-chat transcripts in Codex with tmux and Qubes
 
 **Use this guide for the current F8 workflow.** It contains the recorder, the tmux binding and all verification scripts. The older `codex-dictation-setup.md` describes a different workflow using local speech recognition.
 
@@ -8,11 +8,11 @@ From the source AppVM run `qvm-copy /home/user/codex-direct-voice-setup.md` and 
 
 Give the receiving agent this request, with the actual path from `~/QubesIncoming/`.
 
-> Read `~/QubesIncoming/SOURCE-QUBE/codex-direct-voice-setup.md` and reproduce the F8 recorder with isolated transcription in my Codex tmux session. Inspect existing settings, adapt paths, preserve clipboard and scrolling, test the staged files, then enable the binding persistently. Keep pauses local and require separate review and confirmation. Use synthetic audio for tests. Leave the final live recording to me. Report any compatibility gaps and where to roll back.
+> Read `~/QubesIncoming/SOURCE-QUBE/codex-direct-voice-setup.md` and reproduce the F8 recorder with Enter for isolated transcription and D for direct audio in my Codex tmux session. Inspect existing settings, adapt paths, preserve clipboard and scrolling, test the staged files, then enable the binding persistently. Keep pauses local and require separate review and confirmation. Use synthetic audio for tests. Leave the final live recording to me. Report any compatibility gaps and where to roll back.
 
 ## How it works
 
-F8 uses the existing Codex sign-in and local app server. After confirmation, the recorder starts a temporary, tool-free transcription thread using the selected chat’s model and provider. It verifies isolation before uploading any audio. The transcriber has no working chat history, project instructions or tools. The recorder displays a preview, checks the same pane and chat again and submits the full transcript as a normal text message. This order is enforced by the recorder. It works in an idle chat or as a follow-up to a running task.
+F8 uses the existing Codex sign-in and local app server. After Enter on the review screen, the recorder starts a temporary, tool-free transcription thread using the selected chat’s model and provider. It verifies isolation before uploading any audio. The transcriber has no working chat history, project instructions or tools. The recorder displays a preview, checks the same pane and chat again and submits the full transcript as a normal text message. This order is enforced by the recorder. It works in an idle chat or as a follow-up to a running task.
 
 Use a Codex version that supports audio, structured output and isolated dynamic tools. Transcription uses an additional model turn per clip. A missing capability, invalid response, empty transcript or changed destination stops delivery. There is no automatic fallback to sending audio to the working chat. This setup does not change the built-in /voice command.
 
@@ -21,18 +21,21 @@ Use a Codex version that supports audio, structured output and isolated dynamic 
 1. In the normal Codex terminal inside tmux, press **F8** or **Fn+F8**. If prompted, use **N** and **P** to select the intended chat and **Enter** to choose it. Wait for the recording indicator and microphone meter.
 2. Speak and pause as needed. The meter displays up to 44 segments and updates about 12 times per second. It measures the average energy of the last 100 milliseconds of audio. The display does not change the microphone gain or the recorded audio. Silence does not stop the recording. At one hour the recorder stops and waits for review.
 3. Press **Enter** or **F8** to turn off the microphone. Check that the review screen shows the right chat and the duration. Nothing has been sent.
-4. Choose one of the three labelled rows. Release the previous key before confirming. A held key or rapid double press can be ignored to prevent an unintended send.
+4. Choose a labelled row. Release the previous key before confirming. A held key or rapid double press can be ignored to prevent an unintended send.
 
    | Key | Action |
    | --- | --- |
    | **Space** | Listen back locally. Press Space again to return to review, or wait for playback to finish. |
    | **Esc** | Cancel and discard the recording. |
-   | **Enter** | Confirm and send to the displayed chat. |
+   | **Enter** | Transcribe first. The text will be the message in chat history. |
+   | **D** | Send audio immediately and request an in-chat transcript in the reply. |
 
-5. Follow the elapsed time and progress. When the transcript is ready, a brief preview appears for 1.5 seconds. Esc here cancels delivery to the working chat. The audio has already been sent for transcription by this point. Without Esc the recorder sends the text automatically.
-6. Read the full **Voice transcript** in your working chat. The message includes the duration. Long previews show only the opening lines. Check uncertain words, names and numbers before relying on them. A transcript is a model rendering and can include errors. The preview is not an editing step. Check the destination before retrying an uncertain delivery.
+5. **Enter** · Follow the elapsed time and progress. When the transcript is ready, a brief preview appears for 1.5 seconds. Esc here cancels delivery to the working chat. The audio has already been sent for transcription by this point. Without Esc the recorder sends the text automatically.
+6. **Enter** · Read the full **Voice transcript** in your working chat. The message includes the duration. Long previews show only the opening lines. Check uncertain words, names and numbers before relying on them. A transcript is a model rendering and can include errors. The preview is not an editing step. Check the destination before retrying an uncertain delivery.
 
-Until confirmation the recorder holds microphone data in memory. It uploads nothing on cancellation at the recording or review screen. Confirmed audio is processed remotely under the current Codex account. A temporary thread is separate from the saved working conversation. This makes no guarantee about server retention. The working chat can retain the transcript. No helper writes audio or transcripts to files or clipboard. Recordings up to 90 seconds use WAV. Longer recordings use Opus in ordered clips of up to 15 minutes. The recorder assembles all the text before preview and delivery.
+7. **D** · One native audio message goes directly to the selected chat. It asks for a transcript before the task. The model can skip or mishear that request. The full audio can remain in the conversation. Choose Enter whenever a durable transcript is essential. The helper never sends both versions of a recording, opens another window or tries to append a second prompt.
+
+Until confirmation the recorder holds microphone data in memory. It uploads nothing on cancellation at the recording or review screen. Confirmed audio is processed remotely under the current Codex account. In Enter mode the temporary thread is separate from the saved working conversation. This makes no guarantee about server retention. The working chat can retain the transcript. No helper writes audio or transcripts to files or clipboard. Recordings up to 90 seconds use WAV. Longer recordings use Opus in ordered clips of up to 15 minutes. The recorder assembles all the text before preview and delivery.
 
 ## Verified on the source AppVM
 
@@ -118,7 +121,7 @@ Check the output and stop on errors. Adapt the paths in `tmux.conf` and `voice.p
 
 - `meter_test.py` checks volume levels and action labels in full and compact layouts.
 - `check.py` checks the capture device name, tmux syntax, Opus encoding and the changed-pane safeguard. It inspects the local CLI schema, model capabilities and loaded chat metadata with `includeTurns=False`. It never starts a live turn or opens the mic. Expect at least one eligible chat. Confirm the intended chat in the popup.
-- `ui_test.py` uses `trial.py`, a temporary tmux server, synthetic speech, a separate local Codex server, and a loopback test endpoint. Expect no requests during recording, stopping, replay or cancellation. Final confirmation must produce one isolated audio request followed by one text request. If the model cache or schema differs, inspect the installed build before adapting the tests. Keep the test destination isolated.
+- `ui_test.py` uses `trial.py`, a temporary tmux server, synthetic speech, a separate local Codex server, and a loopback test endpoint. Expect no requests during recording, stopping, replay or cancellation. Enter must produce one isolated audio request followed by one text request. The following direct-mode test must add exactly one audio request with the transcript instruction. If the model cache or schema differs, inspect the installed build before adapting the tests. Keep the test destination isolated.
 
 ### 4. Activate and persist
 
@@ -155,7 +158,7 @@ Confirm the binding shows the 68 × 13 popup and `direct/voice.py`. Verify the s
 
 ### 5. Final live check and troubleshooting
 
-- Ask the user to make a short recording, pause, replay it, then discard it. The chat should stay unchanged. For a second recording, let the user confirm the destination and send. Check the preview, duration, full transcript and that one reply follows. Synthetic tests cannot check their keyboard, physical mic, speakers or account’s actual delivery.
+- Ask the user to make a short recording, pause, replay it, then discard it. The chat should stay unchanged. For a second recording, let the user confirm the destination and send. For Enter check the preview, duration, full transcript and that one reply follows. For D check immediate audio submission with the transcript requested in the reply. Synthetic tests cannot check their keyboard, physical mic, speakers or account’s actual delivery.
 - **F8 opens the wrong interface.** Try Fn+F8, leave tmux copy mode, inspect the active server’s root binding and the foreground executable. Typing `/voice` starts a separate workflow. The F8 recorder does not pause an earlier task.
 - **No meter movement or replay.** Check the Qubes mic attachment and mute state, `pactl list short sources` and the default playback sink. Replay goes to that sink.
 - **No compatible chat.** Check the existing signed-in session, its model and `CODEX_HOME` in the tmux environment. The helper looks for `app-server-control/app-server-control.sock` beneath that home, defaulting to `~/.codex`. A separate server cannot see the intended open chat. Never forward the control socket or copy login files between qubes.
@@ -178,7 +181,7 @@ bind-key -T root F8 if-shell -F '#{&&:#{==:#{pane_current_command},codex},#{==:#
 ### voice.py
 
 ```python
-"""Show an isolated OpenAI transcript before delivering text to the selected chat."""
+"""Confirmed F8 input with persistent text or immediate native audio in the selected chat."""
 import contextlib
 import textwrap
 import base64
@@ -427,7 +430,8 @@ def review_screen(chat,seconds):
     width,_=size()
     panel("Review voice message" if width>=37 else "Review",stamp(seconds)+"   Mic off","To  "+label(chat),
           [("Space","Listen back",117),("Esc","Cancel and discard",217),
-           ("Enter","Confirm and send to this chat" if width>=43 else "Confirm and send",121)],
+           ("Enter","Confirm and send transcript" if width>=41 else "Confirm and send",121),
+           ("D","Direct audio · request transcript in reply" if width>=56 else "Direct audio",222)],
           note="Nothing sent yet. Press a key below." if width>=36 else "Nothing sent yet.")
 
 
@@ -468,8 +472,6 @@ def choose(hint):
         ids=list(c.items("thread/loaded/list"))
         if not ids:
             raise Problem("Open a Codex chat before recording.")
-        if len(ids)==1:
-            return c.confirm(ids[0])
         chats=[]
         for tid in ids:
             t=c.read(tid)
@@ -597,8 +599,8 @@ def review(chat,data):
             k=key()
         if k=="cancel":
             return False
-        if k=="enter":
-            return True
+        if k in ("enter","d"):
+            return k
         if k in (" ","r") and not play(data):
             return False
 
@@ -714,14 +716,13 @@ def transcribe(pane,original,chat,data,progress):
     return "\n\n".join(parts)
 
 
-def send_text(pane,original,chat,message,progress):
+def deliver(pane,original,chat,items,progress):
     progress("Rechecking the destination")
     with Client() as c:
         checked_chat(c,pane,original,chat)
-        progress("Waiting for Codex to accept the text")
+        progress("Waiting for Codex to accept the message")
         try:
-            reply=c.call("turn/start", {"threadId":chat["id"],"input":[
-                {"type":"text","text":message,"text_elements":[]}],
+            reply=c.call("turn/start", {"threadId":chat["id"],"input":items,
                 "clientUserMessageId":str(uuid.uuid4())})
             if not reply.get("turn",{}).get("id"):
                 raise ValueError()
@@ -729,6 +730,23 @@ def send_text(pane,original,chat,message,progress):
             raise
         except BaseException:
             raise Problem("Receipt uncertain. Check the chat before retrying.") from None
+
+
+DIRECT_REQUEST = (
+    "Please show the full verbatim **Voice transcript** first in this chat, "
+    "in the language spoken. Mark unclear words, redact secrets, then act on my request."
+)
+
+
+def send_direct(pane,original,chat,data,progress):
+    progress("Preparing audio")
+    if not data:
+        raise Problem("No recording. Nothing sent.")
+    title="Voice message ("+stamp(len(data)/BPS)+")"
+    items=[{"type":"text","text":title+" · "+DIRECT_REQUEST,"text_elements":[]}]
+    for pos in range(0,len(data),CLIP):
+        items.append(encode(memoryview(data)[pos:pos+CLIP],len(data)>90*BPS))
+    deliver(pane,original,chat,items,progress)
 
 
 def preview(title,text):
@@ -748,7 +766,7 @@ def preview(title,text):
     return True
 
 
-def submit(pane,identity,chat,data):
+def submit(pane,identity,chat,data,mode="enter"):
     started=time.monotonic()
     status=["Checking the destination"]
     def progress(stage):
@@ -763,11 +781,17 @@ def submit(pane,identity,chat,data):
                      status[0],"Microphone off. No need to press Enter again.")
                 concurrent.futures.wait([pending],timeout=0.16)
             return pending.result()
+    if mode=="d":
+        run("Sending voice message",send_direct,pane,identity,chat,data)
+        return True
+    if mode!="enter":
+        return False
     text=run("Voice transcript",transcribe,pane,identity,chat,data)
     title="Voice transcript ("+stamp(len(data)/BPS)+")"
     if not preview(title,text):
         return False
-    run("Sending transcript",send_text,pane,identity,chat,title+"\n\n"+text)
+    items=[{"type":"text","text":title+"\n\n"+text,"text_elements":[]}]
+    run("Sending transcript",deliver,pane,identity,chat,items)
     return True
 
 
@@ -784,12 +808,13 @@ def main():
         if chat is None:
             return
         data=record(chat)
-        if data is None or not review(chat,data):
+        mode=review(chat,data) if data else None
+        if not mode:
             return
-        if not submit(pane,identity,chat,data):
+        if not submit(pane,identity,chat,data,mode):
             return
         del data
-        show("Codex received your transcript",label(chat),color=32)
+        show("Codex received your audio" if mode=="d" else "Codex received your transcript",label(chat),color=32)
         time.sleep(.6)
     except KeyboardInterrupt:
         return
@@ -864,7 +889,7 @@ print("Silence, invalid output and missing isolation blocked.")
 with patch.object(voice,"CLIP",4), patch.object(voice,"Client"), patch.object(voice,"checked_chat"), patch.object(voice,"transcribe_clip",side_effect=["one","two"]):
     require(voice.transcribe(None,None,None,b"01234567",lambda *_:None)=="one\n\ntwo",
             "Clips were not joined in order.")
-with patch.object(voice,"transcribe",return_value="Only a preview"), patch.object(voice,"preview",return_value=False), patch.object(voice,"send_text") as send, patch.object(voice,"show"):
+with patch.object(voice,"transcribe",return_value="Only a preview"), patch.object(voice,"preview",return_value=False), patch.object(voice,"deliver") as send, patch.object(voice,"show"):
     require(not voice.submit("%1",None,dict(id="x",cwd="/tmp"),b"00"),"Preview cancel failed")
     send.assert_not_called()
 print("Ordered clips and preview cancellation verified.")
@@ -875,7 +900,7 @@ with patch.object(voice,'Client') as client, patch.object(voice,'target',return_
     stub=client.return_value.__enter__.return_value
     stub.confirm.return_value=chat
     try:
-        voice.send_text('%1','original',chat,'synthetic',lambda *_:None)
+        voice.send_direct('%1','original',chat,pcm[:voice.BPS],lambda *_:None)
     except voice.Problem as err:
         require('target changed' in str(err),str(err))
     else:
@@ -963,7 +988,7 @@ def check_menu():
             voice.review_screen(chat,18)
             assert 'Mic off' in lines[0] and '00:18' in lines[0]
             assert any('Nothing sent yet' in s for s in lines)
-            for key,label in (('Space','Listen back'),('Esc','Cancel and discard'),('Enter','Confirm and send')):
+            for key,label in (('Space','Listen back'),('Esc','Cancel and discard'),('Enter','Confirm and send'),('D','Direct audio')):
                 assert sum(key in s and label in s for s in lines)==1, lines
             if width==61:
                 print('\n'.join(lines))
@@ -1045,7 +1070,7 @@ supports_websockets = false
                 if voice.SOCKET.exists() or child.poll() is not None:break
                 time.sleep(.10)
             with voice.Client() as starter:
-                start=starter.call('thread/start',dict(cwd=temp,ephemeral=True,model=slug,modelProvider="loopback",approvalPolicy="never",sandbox="read-only"))
+                start=starter.call('thread/start',dict(cwd=temp,ephemeral=False,model=slug,modelProvider="loopback",approvalPolicy="never",sandbox="read-only"))
                 tid=start['thread']['id']
                 print('throwaway thread',start['modelProvider'],start['model'])
                 assert start['modelProvider']=='loopback'
@@ -1157,7 +1182,7 @@ voice.main()
    read_for(.16)
    if s in text():
     if s=='Confirm and send':
-     for required in ('Listen back','Cancel and discard','Space','Esc','Enter','Nothing sent yet'):
+     for required in ('Listen back','Cancel and discard','Direct audio','Space','Esc','Enter','Nothing sent yet'):
       assert required in text(), (required,text()[-700:])
     buf=b''
     return
@@ -1208,6 +1233,26 @@ voice.main()
   assert len(srv.requests)==2
   assert not (D/'pane-input').exists() and not command('list-buffers')
   print('Explicit second Enter delivers only the displayed transcript, no tmux buffers, no composer keystrokes')
+  read_for(.95)
+  key()
+  wait('Stop and review')
+  read_for(.72)
+  key(b'\r')
+  wait('Direct audio')
+  read_for(.75)
+  assert len(srv.requests)==2
+  key(b'd')
+  wait('received your audio',timeout=10)
+  read_for(1.1)
+  assert len(srv.requests)==3, 'Direct audio must use exactly one additional request'
+  import json
+  record=srv.requests[-1]
+  last=[x for x in record['input'] if x.get("role")=="user"][-1]["content"]
+  assert voice.DIRECT_REQUEST in json.dumps(last)
+  assert voice.encode(pcm,False)['url'] in json.dumps(last)
+  assert record.get('text',{}).get('format',{}).get('type')!='json_schema'
+  assert not (D/'pane-input').exists() and not command('list-buffers')
+  print('D sends audio once directly to the working chat with an in-chat transcript request.')
  finally:
   command('kill-server')
   p.wait(timeout=3)

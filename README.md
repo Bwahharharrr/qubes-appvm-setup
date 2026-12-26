@@ -29,7 +29,8 @@ To start in a particular project on first launch, add `--start-dir "$HOME/path/t
 | Stop recording for review | Enter or F8 |
 | Review the recording | Space to play or return, Esc to discard, separate Enter to send |
 | Remember text size | Use Ctrl+Plus, Ctrl+Minus or Ctrl+0 in an attached XFCE Terminal. The next AppVM login restores the last zoom level. |
-| See what Codex heard | On confirmation a short preview appears. The full **Voice transcript** becomes your message. Esc during the preview stops delivery to the chat. |
+| See what Codex heard | At review press Enter for a saved text message. Esc during the brief preview cancels delivery. |
+| Send audio immediately | At review press D. The same message asks Codex to include a transcript in its reply. |
 | Scroll | Two fingers. Codex handles its own transcript. A shell scrolls through tmux history. |
 | Copy within the qube | Drag over a reply and release. Codex shows the character count on supported builds. |
 | Paste | Ctrl+Shift+V in XFCE Terminal, Ctrl+V in a graphical editor, middle-click for PRIMARY |
@@ -40,7 +41,7 @@ To start in a particular project on first launch, add `--start-dir "$HOME/path/t
 | Save immediately | `~/.local/bin/qubes-workspace save` |
 | Check recent saves | `~/.local/bin/qubes-workspace status` |
 
-After confirmation the recorder uses your Codex sign-in for a separate, temporary OpenAI transcription turn with tools disabled. The preview appears before the working chat receives the transcript. This uses extra time and model capacity. A failed transcription stops delivery. Recognition mistakes are still possible. Typed messages and the built-in /voice mode are unaffected.
+Enter is the reliable option for an in-chat transcript. The recorder uses your Codex sign-in for a separate, temporary OpenAI transcription turn with tools disabled. The preview appears before the working chat receives the transcript. This uses extra time and model capacity. A failed transcription stops delivery. Recognition mistakes are still possible. D sends audio immediately in one request. Visibility of the transcript then depends on the model following the request. No separate window opens. Typed messages and the built-in /voice mode are unaffected.
 
 Prefix examples assume tmux's standard Ctrl+B. Custom prefix settings survive installation.
 

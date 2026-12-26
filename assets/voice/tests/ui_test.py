@@ -55,7 +55,7 @@ voice.main()
    read_for(.16)
    if s in text():
     if s=='Confirm and send':
-     for required in ('Listen back','Cancel and discard','Space','Esc','Enter','Nothing sent yet'):
+     for required in ('Listen back','Cancel and discard','Direct audio','Space','Esc','Enter','Nothing sent yet'):
       assert required in text(), (required,text()[-700:])
     buf=b''
     return
@@ -106,6 +106,26 @@ voice.main()
   assert len(srv.requests)==2
   assert not (D/'pane-input').exists() and not command('list-buffers')
   print('Explicit second Enter delivers only the displayed transcript, no tmux buffers, no composer keystrokes')
+  read_for(.95)
+  key()
+  wait('Stop and review')
+  read_for(.72)
+  key(b'\r')
+  wait('Direct audio')
+  read_for(.75)
+  assert len(srv.requests)==2
+  key(b'd')
+  wait('received your audio',timeout=10)
+  read_for(1.1)
+  assert len(srv.requests)==3, 'Direct audio must use exactly one additional request'
+  import json
+  record=srv.requests[-1]
+  last=[x for x in record['input'] if x.get("role")=="user"][-1]["content"]
+  assert voice.DIRECT_REQUEST in json.dumps(last)
+  assert voice.encode(pcm,False)['url'] in json.dumps(last)
+  assert record.get('text',{}).get('format',{}).get('type')!='json_schema'
+  assert not (D/'pane-input').exists() and not command('list-buffers')
+  print('D sends audio once directly to the working chat with an in-chat transcript request.')
  finally:
   command('kill-server')
   p.wait(timeout=3)

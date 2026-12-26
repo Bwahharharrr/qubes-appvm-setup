@@ -62,7 +62,7 @@ supports_websockets = false
                 if voice.SOCKET.exists() or child.poll() is not None:break
                 time.sleep(.10)
             with voice.Client() as starter:
-                start=starter.call('thread/start',dict(cwd=temp,ephemeral=True,model=slug,modelProvider="loopback",approvalPolicy="never",sandbox="read-only"))
+                start=starter.call('thread/start',dict(cwd=temp,ephemeral=False,model=slug,modelProvider="loopback",approvalPolicy="never",sandbox="read-only"))
                 tid=start['thread']['id']
                 print('throwaway thread',start['modelProvider'],start['model'])
                 assert start['modelProvider']=='loopback'

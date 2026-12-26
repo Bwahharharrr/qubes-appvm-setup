@@ -52,7 +52,7 @@ def check_menu():
             voice.review_screen(chat,18)
             assert 'Mic off' in lines[0] and '00:18' in lines[0]
             assert any('Nothing sent yet' in s for s in lines)
-            for key,label in (('Space','Listen back'),('Esc','Cancel and discard'),('Enter','Confirm and send')):
+            for key,label in (('Space','Listen back'),('Esc','Cancel and discard'),('Enter','Confirm and send'),('D','Direct audio')):
                 assert sum(key in s and label in s for s in lines)==1, lines
             if width==61:
                 print('\n'.join(lines))

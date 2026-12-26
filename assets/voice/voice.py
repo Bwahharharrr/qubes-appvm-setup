@@ -1,4 +1,4 @@
-"""Show an isolated OpenAI transcript before delivering text to the selected chat."""
+"""Confirmed F8 input with persistent text or immediate native audio in the selected chat."""
 import contextlib
 import textwrap
 import base64
@@ -247,7 +247,8 @@ def review_screen(chat,seconds):
     width,_=size()
     panel("Review voice message" if width>=37 else "Review",stamp(seconds)+"   Mic off","To  "+label(chat),
           [("Space","Listen back",117),("Esc","Cancel and discard",217),
-           ("Enter","Confirm and send to this chat" if width>=43 else "Confirm and send",121)],
+           ("Enter","Confirm and send transcript" if width>=41 else "Confirm and send",121),
+           ("D","Direct audio · request transcript in reply" if width>=56 else "Direct audio",222)],
           note="Nothing sent yet. Press a key below." if width>=36 else "Nothing sent yet.")
 
 
@@ -288,8 +289,6 @@ def choose(hint):
         ids=list(c.items("thread/loaded/list"))
         if not ids:
             raise Problem("Open a Codex chat before recording.")
-        if len(ids)==1:
-            return c.confirm(ids[0])
         chats=[]
         for tid in ids:
             t=c.read(tid)
@@ -417,8 +416,8 @@ def review(chat,data):
             k=key()
         if k=="cancel":
             return False
-        if k=="enter":
-            return True
+        if k in ("enter","d"):
+            return k
         if k in (" ","r") and not play(data):
             return False
 
@@ -534,14 +533,13 @@ def transcribe(pane,original,chat,data,progress):
     return "\n\n".join(parts)
 
 
-def send_text(pane,original,chat,message,progress):
+def deliver(pane,original,chat,items,progress):
     progress("Rechecking the destination")
     with Client() as c:
         checked_chat(c,pane,original,chat)
-        progress("Waiting for Codex to accept the text")
+        progress("Waiting for Codex to accept the message")
         try:
-            reply=c.call("turn/start", {"threadId":chat["id"],"input":[
-                {"type":"text","text":message,"text_elements":[]}],
+            reply=c.call("turn/start", {"threadId":chat["id"],"input":items,
                 "clientUserMessageId":str(uuid.uuid4())})
             if not reply.get("turn",{}).get("id"):
                 raise ValueError()
@@ -549,6 +547,23 @@ def send_text(pane,original,chat,message,progress):
             raise
         except BaseException:
             raise Problem("Receipt uncertain. Check the chat before retrying.") from None
+
+
+DIRECT_REQUEST = (
+    "Please show the full verbatim **Voice transcript** first in this chat, "
+    "in the language spoken. Mark unclear words, redact secrets, then act on my request."
+)
+
+
+def send_direct(pane,original,chat,data,progress):
+    progress("Preparing audio")
+    if not data:
+        raise Problem("No recording. Nothing sent.")
+    title="Voice message ("+stamp(len(data)/BPS)+")"
+    items=[{"type":"text","text":title+" · "+DIRECT_REQUEST,"text_elements":[]}]
+    for pos in range(0,len(data),CLIP):
+        items.append(encode(memoryview(data)[pos:pos+CLIP],len(data)>90*BPS))
+    deliver(pane,original,chat,items,progress)
 
 
 def preview(title,text):
@@ -568,7 +583,7 @@ def preview(title,text):
     return True
 
 
-def submit(pane,identity,chat,data):
+def submit(pane,identity,chat,data,mode="enter"):
     started=time.monotonic()
     status=["Checking the destination"]
     def progress(stage):
@@ -583,11 +598,17 @@ def submit(pane,identity,chat,data):
                      status[0],"Microphone off. No need to press Enter again.")
                 concurrent.futures.wait([pending],timeout=0.16)
             return pending.result()
+    if mode=="d":
+        run("Sending voice message",send_direct,pane,identity,chat,data)
+        return True
+    if mode!="enter":
+        return False
     text=run("Voice transcript",transcribe,pane,identity,chat,data)
     title="Voice transcript ("+stamp(len(data)/BPS)+")"
     if not preview(title,text):
         return False
-    run("Sending transcript",send_text,pane,identity,chat,title+"\n\n"+text)
+    items=[{"type":"text","text":title+"\n\n"+text,"text_elements":[]}]
+    run("Sending transcript",deliver,pane,identity,chat,items)
     return True
 
 
@@ -604,12 +625,13 @@ def main():
         if chat is None:
             return
         data=record(chat)
-        if data is None or not review(chat,data):
+        mode=review(chat,data) if data else None
+        if not mode:
             return
-        if not submit(pane,identity,chat,data):
+        if not submit(pane,identity,chat,data,mode):
             return
         del data
-        show("Codex received your transcript",label(chat),color=32)
+        show("Codex received your audio" if mode=="d" else "Codex received your transcript",label(chat),color=32)
         time.sleep(.6)
     except KeyboardInterrupt:
         return
