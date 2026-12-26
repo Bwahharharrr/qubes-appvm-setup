@@ -267,11 +267,19 @@ voice.main()
   key()
   wait('Stop and review')
   assert command('display','-p','#{window_panes}')=='2'
+  recorder=command('display','-p','#{pane_id}')
+  assert recorder.startswith('%') and recorder!='%0'
   command('select-pane','-t','%0')
+  assert command('display','-p','#{pane_id}')=='%0'
   key()
-  read_for(.9)
-  assert command('display','-p','#{window_panes}')=='2'
-  assert command('display','-p','#{pane_id}')!='%0'
+  # F8 starts an asynchronous helper. Wait for the original recorder on busy VMs.
+  end=time.monotonic()+6
+  while True:
+   active=command('display','-p','#{pane_id} #{window_panes}')
+   if active==recorder+' 2':break
+   assert active=='%0 2', ('Unexpected pane or duplicate recorder',active)
+   assert time.monotonic()<end, 'F8 did not refocus the original recorder'
+   read_for(.1)
   command('detach-client','-s','test')
   p.wait(timeout=5)
   end=time.monotonic()+4
