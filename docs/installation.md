@@ -12,10 +12,10 @@ Typical Fedora packages for the reference environment are below. Skip packages a
 
 ```bash
 sudo dnf install git openssh-clients curl bash tmux xfce4-terminal procps-ng \
-  python3 python3-pip python3-gobject gtk3 pulseaudio-utils ffmpeg-free
+  python3 python3-pip python3-gobject gtk3 vte291 xprop xfconf pulseaudio-utils ffmpeg-free
 ```
 
-For Debian, package names generally include `git openssh-client curl bash tmux xfce4-terminal procps python3 python3-pip python3-gi gir1.2-gtk-3.0 pulseaudio-utils ffmpeg`. Use Python 3.10 or newer. For the optional tests use `espeak-ng`, `zstd` for compressed responses, `desktop-file-utils`, `xauth`, `xdpyinfo` and either Xvfb or Xephyr. Fedora provides the latter tools through `xorg-x11-xauth`, `xdpyinfo` or the corresponding X11 utilities, and `xorg-x11-server-Xvfb` or `xorg-x11-server-Xephyr`.
+For Debian, package names generally include `git openssh-client curl bash tmux xfce4-terminal procps python3 python3-pip python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 x11-utils xfconf pulseaudio-utils ffmpeg`. Use Python 3.10 or newer. For the optional tests use `xdotool`, `espeak-ng`, `zstd` for compressed responses, `desktop-file-utils`, `xauth`, `xdpyinfo` and either Xvfb or Xephyr. Fedora provides the latter tools through `xorg-x11-xauth`, `xdpyinfo` or the corresponding X11 utilities, and `xorg-x11-server-Xvfb` or `xorg-x11-server-Xephyr`.
 
 The CLI and tmux may live at `~/.local/bin` or `/usr/bin`. Native Codex must report `codex` as its foreground command. A wrapper which stays in front can break the recorder and session identification. The CLI installation flag downloads the official shell installer over HTTPS, runs it in this AppVM and skips an existing executable. To review the installer first, install Codex separately following the [official CLI setup](https://developers.openai.com/codex/cli/). Run `codex login` in the target qube or use the first-launch sign-in. This profile does not configure an API key.
 
@@ -90,6 +90,7 @@ Run these from the checkout after installation. The tests leave the user's live 
 ./setup check
 ./tests/workspace.py
 ./tests/workspace.py --desktop
+./tests/zoom.py
 ./tests/clipboard.py
 ./tests/voice.py
 ```
@@ -98,6 +99,7 @@ Run these from the checkout after installation. The tests leave the user's live 
 | --- | --- |
 | Workspace | A temporary home with a fake Codex executable survives a fresh installation, a repeat install, killing the isolated tmux server, rebuilding two windows and four panes, restarting the saver, and rollback. The working directory containing shell punctuation stays literal. |
 | Desktop | Runs the installed launcher command and a second XFCE terminal on an isolated X server. Both join the same session. With Xephyr a small test window may appear. |
+| Zoom | On a private X display, zoom in, out and reset. Resize the window and attach another client. Restart XFCE and tmux and verify the saved level. |
 | Clipboard | A synthetic selection reaches both X selections on a separate test display. Ordinary and named buffers leave them unchanged. |
 | Voice | Checks the installed scripts, device name, capabilities, meter, playback, cancellation and one confirmed synthetic send to a disposable loopback endpoint. Run it with a signed-in compatible Codex session open. It reads local model and thread metadata. No microphone capture or real chat submission occurs. |
 

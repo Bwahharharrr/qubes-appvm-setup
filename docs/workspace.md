@@ -2,7 +2,27 @@
 
 ## What opens
 
-The graphical Qubes session reads the user's XDG autostart directory. `~/.config/autostart/tmux.desktop` starts a separate XFCE Terminal process and calls `~/.local/bin/qubes-workspace`. The first launch on a fresh VM creates `main` with one pane. A Bash startup file runs Codex in the configured starting directory. Exiting Codex returns to a shell. Prefix shortcuts use the user's configured prefix, typically Ctrl+B.
+The graphical Qubes session reads the user's XDG autostart directory. `~/.config/autostart/tmux.desktop` runs `~/.local/bin/qubes-terminal`, which starts XFCE Terminal at the saved text zoom and calls `~/.local/bin/qubes-workspace`. The first launch on a fresh VM creates `main` with one pane. A Bash startup file runs Codex in the configured starting directory. Exiting Codex returns to a shell. Prefix shortcuts use the user's configured prefix, typically Ctrl+B.
+
+### Text zoom
+
+Use the usual XFCE controls, including Ctrl+Plus, Ctrl+Minus and Ctrl+0.
+The last detected change in an attached XFCE window wins. The startup launcher
+passes the saved level to XFCE with `--zoom`. To open another terminal at that
+level from the desktop, run `~/.local/bin/qubes-terminal`. An ordinary XFCE
+launch uses its normal default and joining the session preserves the saved value.
+
+The `client-attached[72]` hook starts a helper for each XFCE client on X11.
+It compares the terminal grid with the window dimensions and VTE font metrics
+every 200 ms. It reads no keys or terminal text. Give a new window a few
+seconds to initialize. After zooming, allow a moment before closing it.
+Unrecognized grid sizes are ignored. Very small windows, custom per-window
+fonts and changes to the base font or DPI while running can prevent accurate
+detection. Reopen the terminal after changing font preferences.
+
+Check `cat ~/.local/state/qubes-vm-setup/terminal-zoom` for the saved level
+from -7 through 7. Zero restores normal size. Missing or invalid state uses
+the default. This preference is independent of tmux pane zoom (prefix Z).
 
 An ordinary interactive Bash terminal sources `~/.bashrc.d/tmux.bash`. The hook joins `main` when stdin and stdout are terminals. A process inside tmux, a noninteractive Bash command, `bash -ic`, a dumb terminal or a shell started with `QUBES_NO_TMUX=1` skips it. To open a maintenance terminal from an application launcher use the following command.
 

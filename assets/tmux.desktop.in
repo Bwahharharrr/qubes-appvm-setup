@@ -2,5 +2,5 @@
 Type=Application
 Name=tmux
 Comment=Join the main workspace or restore its last saved layout
-Exec=__TERMINAL__ --disable-server --title=tmux --execute "__HOME__/.local/bin/qubes-workspace"
+Exec="__HOME__/.local/bin/qubes-terminal"
 Terminal=false

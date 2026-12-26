@@ -28,6 +28,7 @@ To start in a particular project on first launch, add `--start-dir "$HOME/path/t
 | Pause and think while recording | F8 or Fn+F8 inside Codex. Silence keeps recording. |
 | Stop recording for review | Enter or F8 |
 | Review the recording | Space to play or return, Esc to discard, separate Enter to send |
+| Remember text size | Use Ctrl+Plus, Ctrl+Minus or Ctrl+0 in an attached XFCE Terminal. The next AppVM login restores the last zoom level. |
 | Scroll | Two fingers. Codex handles its own transcript. A shell scrolls through tmux history. |
 | Copy within the qube | Drag over a reply and release. Codex shows the character count on supported builds. |
 | Paste | Ctrl+Shift+V in XFCE Terminal, Ctrl+V in a graphical editor, middle-click for PRIMARY |

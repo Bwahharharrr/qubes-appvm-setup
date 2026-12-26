@@ -135,7 +135,8 @@ def run_tests(h, display_env=None):
         identity = "#{pid} #{session_id} #{pane_pid}"
         before = mux("display-message", "-p", identity)
         mux("unbind-key", "-T", "root", "F8")
-        assert "Active tmux F8" in run(setup, "check", success=False)
+        drift = run(setup, "check", success=False)
+        assert "Active tmux F8" in drift, drift
         assert "Live main preserved" in run(setup, "install")
         assert "direct/voice.py" in mux("list-keys", "-T", "root", "F8")
         assert mux("display-message", "-p", identity) == before

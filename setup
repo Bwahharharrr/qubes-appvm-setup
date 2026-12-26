@@ -88,6 +88,10 @@ def doctor():
         check(name, path, path)
     gtk = "import gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk, Gdk"
     check("Python GTK 3 clipboard bindings", ok(PYTHON, "-I", "-B", "-c", gtk))
+    vte = gtk + "; gi.require_version('Vte','2.91'); from gi.repository import Vte, GdkX11"
+    check("VTE and GDK X11 zoom support", ok(PYTHON, "-I", "-B", "-c", vte))
+    for name in ("xfconf-query", "xprop"):
+        check(name, shutil.which(name))
     check("Interactive X11 display", os.environ.get("DISPLAY"))
     if executable("pactl"):
         s = run(executable("pactl"), "list", "short", "sources", capture_output=True)
@@ -187,6 +191,7 @@ def plan(settings):
     if loader not in text.splitlines():
         text = (text.rstrip() + "\n\n" if text.strip() else "") + MANAGED + "\n" + loader + "\n"
     files = {
+        HOME / ".local/bin/qubes-terminal": (render("qubes-terminal"), 0o700),
         WORKSPACE: ((ASSETS / "qubes-workspace").read_text(), 0o700),
         HOME / ".local/libexec/tmux-x11-copy": (
             adapted((ASSETS / "tmux-x11-copy").read_text()),
@@ -290,6 +295,7 @@ def verify_live(tmux):
         (["show-options", "-gv", "mouse"], "on"),
         (["list-keys", "-T", "root", "F8"], str(VOICE / "voice.py")),
         (["show-hooks", "-g", "after-load-buffer[72]"], helper),
+        (["show-hooks", "-g", "client-attached[72]"], "qubes-terminal watch"),
         (["show-options", "-sv", "copy-command"], helper),
         (["list-keys", "-T", "prefix", "Y"], helper + " --recover"),
     ]
@@ -352,7 +358,7 @@ def install(args):
         print("[warn] Unindexed after-load-buffer hook. Review duplicate clipboard writes before using --replace.")
     if MANAGED not in original and files[FRAGMENT][0] not in original:
         if legacy_hook or re.search(
-            r"(?m)^(?!\s*#).*(?:\bF8\b|after-load-buffer\[72\]|copy-command|bind(?:-key)? Y |codex-dictation/.+conf)",
+            r"(?m)^(?!\s*#).*(?:\bF8\b|(?:after-load-buffer|client-attached)\[72\]|copy-command|bind(?:-key)? Y |codex-dictation/.+conf)",
             original,
         ):
             conflicts.append(tmux_config())
@@ -383,6 +389,12 @@ def install(args):
             for conf in (FRAGMENT, VOICE / "tmux.conf", tmux_config()):
                 run(tmux, "source-file", "-n", str(conf), check=True)
             run(tmux, "source-file", str(FRAGMENT), check=True)
+            # Include clients that were already attached when upgrading.
+            clients = run(tmux, "list-clients", "-F", "#{client_pid}", capture_output=True, check=True)
+            for pid in clients.stdout.splitlines():
+                if pid.isdecimal():
+                    run(tmux, "run-shell", "-b", f"exec {HOME}/.local/bin/qubes-terminal watch {pid}",
+                        check=True)
         else:
             # Parse with an isolated server and a non-interactive disposable pane.
             with tempfile.TemporaryDirectory(prefix="qubes-conf-", dir="/tmp") as tmp:

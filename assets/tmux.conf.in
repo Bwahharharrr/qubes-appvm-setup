@@ -16,3 +16,6 @@ bind-key Y run-shell -b '__HOME__/.local/libexec/tmux-x11-copy --recover'
 
 # F8 records locally. Only Enter on the review screen submits audio to Codex.
 source-file __HOME__/.local/opt/codex-dictation/direct/tmux.conf
+
+# Track the grid of each XFCE client. Leave existing hooks in other slots intact.
+set-hook -g client-attached[72] 'run-shell -b "exec __HOME__/.local/bin/qubes-terminal watch #{client_pid}"'

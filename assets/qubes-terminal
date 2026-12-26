@@ -1,0 +1,122 @@
+#!/usr/bin/python3 -I
+"""Restore XFCE zoom at login and track each attached X11 terminal's grid."""
+import fcntl
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+HOME = Path.home()
+STATE = HOME / ".local/state/qubes-vm-setup"
+SAVE = STATE / "terminal-zoom"
+TERMINAL = "__TERMINAL__"
+LEVELS = range(-7, 8)
+
+
+def launch():
+    try:
+        zoom = int(SAVE.read_text())
+    except (OSError, ValueError):
+        zoom = 0
+    if zoom not in LEVELS:
+        zoom = 0
+    os.execv(TERMINAL, [TERMINAL, "--disable-server", f"--zoom={zoom}", "--title=tmux",
+                        "--execute", str(HOME / ".local/bin/qubes-workspace")])
+
+
+def setting(name, default, channel="xfce4-terminal"):
+    result = subprocess.run(["xfconf-query", "-c", channel, "-p", "/" + name],
+                            capture_output=True, text=True, timeout=3)
+    return result.stdout.strip() if result.returncode == 0 else default
+
+
+def cell_sizes():
+    # Match XFCE Terminal's Pango scale steps using the same VTE renderer.
+    import gi
+    gi.require_version("Vte", "2.91")
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gio, Gtk, Pango, Vte
+    font = setting("font-name", "Monospace 12")
+    if setting("font-use-system", "false") == "true":
+        font = setting("Gtk/MonospaceFontName", "", "xsettings")
+        if not font:
+            font = Gio.Settings.new("org.gnome.desktop.interface").get_string("monospace-font-name")
+    window = Gtk.OffscreenWindow()
+    term = Vte.Terminal()
+    window.add(term)
+    window.show_all()
+    term.set_font(Pango.FontDescription(font))
+    term.set_cell_width_scale(float(setting("cell-width-scale", "1")))
+    term.set_cell_height_scale(float(setting("cell-height-scale", "1")))
+    sizes = {}
+    for level in LEVELS:
+        term.set_font_scale(1.2 ** level)
+        sizes[level] = term.get_char_width(), term.get_char_height()
+    window.destroy()
+    return sizes
+
+
+def observe(pid):
+    proc = Path("/proc") / str(pid)
+    # WINDOWID comes from XFCE. Never read terminal contents or intercept keys.
+    xid = next((v[9:] for v in (proc / "environ").read_bytes().split(b"\0")
+                if v.startswith(b"WINDOWID=")), b"")
+    if not xid.isdigit():
+        return
+    info = subprocess.check_output(["xprop", "-id", xid, "WM_CLASS", "WM_NORMAL_HINTS"],
+                                   env=dict(os.environ, LC_ALL="C"), text=True)
+    base = re.search(r"base size: (\d+) by (\d+)", info)
+    if not base or '"Xfce4-terminal"' not in info:
+        return
+    bx, by = map(int, base.groups())
+    guard = (STATE / f"zoom-{int(xid)}.lock").open("a")
+    try:
+        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return
+    import gi
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("GdkX11", "3.0")
+    from gi.repository import Gdk, GdkX11
+    sizes = cell_sizes()
+    win = GdkX11.X11Window.foreign_new_for_display(Gdk.Display.get_default(), int(xid))
+    tty = proc / "fd/0"
+    previous = last = None
+    tty_fd = os.open(tty, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    while win and tty.exists() and Path(__file__).exists():
+        cols, rows = os.get_terminal_size(tty_fd)
+        grid = cols, rows
+        if grid != previous and cols >= 20 and rows >= 2:
+            _, _, width, height = win.get_geometry()
+            # The X11 resize increments can stay at the original zoom. Compare
+            # actual grid and window pixels instead. Reject transitional sizes.
+            matches = [level for level, (cw, ch) in sizes.items()
+                       if abs((width - bx) // cw - cols) <= 1
+                       and abs((height - by) // ch - rows) <= 2]
+            if len(matches) == 1:
+                level = matches[0]
+                if (last is None and not SAVE.exists()) or (last is not None and last != level):
+                    with tempfile.NamedTemporaryFile(dir=STATE, mode="w", delete=False) as tmp:
+                        tmp.write(f"{level}\n")
+                    os.replace(tmp.name, SAVE)
+                if last is None:
+                    guard.truncate(0)
+                    guard.write(str(pid))
+                    guard.flush()
+                last, previous = level, grid
+        time.sleep(.2)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    if len(sys.argv) == 1:
+        launch()
+    elif len(sys.argv) == 3 and sys.argv[1] == "watch":
+        STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            observe(int(sys.argv[2]))
+        except (FileNotFoundError, ProcessLookupError):
+            pass  # Client detached.
