@@ -57,6 +57,27 @@ with patch.object(voice,"transcribe",return_value="Only a preview"), patch.objec
     send.assert_not_called()
 print("Ordered clips and preview cancellation verified.")
 
+# Each direct send encodes every clip in order before one delivery. A failed
+# conversion must never deliver just the first part of a long voice note.
+for requested in (False,True):
+    with patch.object(voice,"CLIP",4), patch.object(voice,"deliver") as send, \
+            patch.object(voice,"encode",side_effect=lambda part,_:bytes(part)) as encode:
+        voice.send_direct("%1",None,None,b"0123456789",lambda *_:None,request_transcript=requested)
+        send.assert_called_once()
+        title,*clips=send.call_args.args[3]
+        require((voice.DIRECT_REQUEST in title["text"])==requested,"Wrong direct send option")
+        require(clips==[b"0123",b"4567",b"89"],"Incomplete or reordered audio clips")
+        send.reset_mock()
+        encode.side_effect=[b"0123",voice.Problem("Synthetic conversion failure")]
+        try:
+            voice.send_direct("%1",None,None,b"0123456789",lambda *_:None,request_transcript=requested)
+        except voice.Problem:
+            pass
+        else:
+            raise SystemExit("Missed clip conversion failure")
+        send.assert_not_called()
+print("A and D preserve clip order and block partial delivery on conversion failure.")
+
 # Block every actual request here. Simulate a pane change before send.
 with patch.object(voice,'Client') as client, patch.object(voice,'target',return_value='changed'):
     chat=dict(id='test',cwd='/tmp')

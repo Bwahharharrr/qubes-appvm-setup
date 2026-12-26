@@ -83,6 +83,61 @@ tmux rename-session -t '=OLD' main
 
 After about ten seconds, run `~/.local/bin/qubes-workspace status` and check for a recent good snapshot. If you prefer a separate workspace, leave the existing session alone and open a new terminal to start `main`.
 
+## Verify the F8 recorder
+
+Use this checklist for a new AppVM and after every update. Run commands inside the target AppVM as its normal desktop user. The repository includes the recorder and binding. The installer renders them for this user's home directory, programs and microphone. Use the standalone transfer guide only when the repository is unavailable.
+
+The review screen should have this arrangement in **one terminal window**. The recording screen uses the same bottom pane for the timer, meter and stop controls.
+
+```text
+┌────────────────────────────────────────────────────┐
+│ Codex chat                                         │
+│ Hover here to scroll up and down without clicking. │
+├────────────────────────────────────────────────────┤
+│ Voice review                          Mic off      │
+│ Space  Listen back             Esc  Discard        │
+│ Enter  Send transcribed text                       │
+│ D      Send audio and ask for a transcript         │
+│ A      Send audio only                             │
+└────────────────────────────────────────────────────┘
+```
+
+1. **Install the current checkout.** For updates follow [Maintenance](../README.md#maintenance). Finish any existing recording first. Inspect `git status --short --branch` and the install preview. Preserve local changes. If the update fails, report the actual revision and resolve the conflict before claiming the VM is current. Pulling alone leaves the running setup unchanged.
+2. **Open Codex in tmux.** Use the target qube's signed-in account. Choose an audio-capable model. In the Codex pane allow at least 32 columns and 12 rows, leave copy mode and disable synchronized input. An agent can run the following from the checkout without reading the chat or opening the mic.
+
+   ```bash
+   if test -d .git; then git rev-parse HEAD; fi
+   ./setup check
+   tmux list-keys -T root F8
+   tmux list-panes -a -F '#{pane_id} #{pane_current_command} #{pane_width}x#{pane_height} mouse=#{mouse} tracking=#{mouse_any_flag} alternate=#{alternate_on} sync=#{synchronize-panes}'
+   "$HOME/.local/bin/qubes-workspace" status
+   ./tests/voice.py
+   ```
+
+3. **Check what is actually running.** The managed settings load `~/.local/opt/codex-dictation/direct/tmux.conf`. Expect one root F8 binding calling `voice.py --open #{pane_id} #{client_pid}` with `run-shell -b` for a foreground Codex pane. Other programs should receive F8 normally. A `display-popup` binding blocks the chat. Reapply `./setup install` and repeat the checks if the binding is stale. For an idle Codex pane expect mouse, tracking and alternate to be 1 and sync to be 0. Investigate any warnings using [live activation](#live-activation-and-restarts). Keep the same live Codex process whenever the checks pass.
+4. **Verify layout and routing.** Run `./tests/voice.py` from the current checkout. This tests the installed helper and binding with the current fixtures. Ignore any legacy tests left beside the installed helper. The disposable voice test checks a six-row recorder in a 32×12 pane and a seven-row recorder in a larger pane, wheel up and down on the chat during recording and review, keyboard focus, and restoration of the original layout and zoom. It uses synthetic speech and a local test server. Run `./tests/workspace.py` to verify installation, detection of a stale F8 binding and exclusion of the temporary pane from saved layouts.
+5. **Leave the physical check to the user.** With the mic attached, press F8 or Fn+F8. Choose the destination if asked. The recorder occupies six rows below a 12–16 row Codex pane or seven below a taller one. Move the pointer over the chat and scroll both ways without clicking. If a click moved focus to Codex, press F8 there once to refocus the same recorder. Pauses do not submit audio. Press Enter or F8 in the recorder, release the key and wait for review. Scroll again. Space plays locally. Space again returns to review. Esc discards. The chat should have received nothing.
+6. **Check the send choices.** At review the keyboard must offer all three options below. Leave live submissions to the user. A missing option usually means an old installed helper. Compare the checkout and `./setup check` before editing any binding.
+
+   | Key at review | Expected result |
+   | --- | --- |
+   | **A** | Send the audio and duration label together. No separate transcription or request for a transcript. |
+   | **D** | Send the audio and ask for a transcript at the start of the reply. The model controls the reply. |
+   | **Enter** | Request a separate transcription, show a 1.5-second preview, then send the full text to the working chat. Esc during preview cancels that last step. |
+
+7. **Report verification honestly.** Give the revision, installed helper location, backup, any live reload, test results and any untested physical or remote behaviour. Keep transcripts, audio, chat titles, socket contents and login files private. If scrolling fails, check focus, mouse reporting and the active binding before changing the user's terminal configuration. Avoid restarting the entire tmux server.
+
+### Optional long recording check
+
+Choose one of these from the checkout. Both run the short checks first. Neither listens to the user's mic or submits a real chat message.
+
+| Command | What it verifies |
+| --- | --- |
+| `./tests/voice.py --continuous` | Keep the VM awake for 31 minutes plus encoding time. The test feeds synthetic speech at normal speed, including two minutes of silence, and scrolls the chat during recording. |
+| `./tests/voice.py --accelerated` | Supply the same 31 minutes of audio as fast as possible to check processing and message size. Use the continuous check to test elapsed recording time. |
+
+Both checks compare all 59,520,000 captured bytes against the source, verify no request before confirmation and press A in a disposable session. Expect one message to the local test server with the duration label and three Opus clips of 15, 15 and 1 minute. An accelerated pass cannot establish real-time stability. Neither test measures the remote model's limits or recognition accuracy.
+
 ## Verification
 
 Run these from the checkout after installation. The tests leave the user's live tmux server alone.
@@ -102,11 +157,11 @@ Run these from the checkout after installation. The tests leave the user's live 
 | Desktop | Runs the installed launcher command and a second XFCE terminal on an isolated X server. Both join the same session. With Xephyr a small test window may appear. |
 | Zoom | On a private X display, zoom in, out and reset. Resize the window and attach another client. Restart XFCE and tmux and verify the saved level. |
 | Clipboard | A synthetic selection reaches both X selections on a separate test display. Ordinary and named buffers leave them unchanged. |
-| Voice | Compares the six embedded guide files against the checkout. Checks the installed scripts, device name, capabilities, meter, playback, cancellation and a synthetic recording at a disposable loopback endpoint. The test verifies isolated transcription, the preview and a single text submission in that order. It also checks that D sends one immediate audio request with the transcript instruction. Verify recognition separately with a live voice note. Run it with a signed-in compatible Codex session open. It reads local model and thread metadata. No microphone capture or real chat submission occurs. |
+| Voice | Compares the six embedded guide files against the checkout. Checks the installed scripts, device name, capabilities, meter, playback, cancellation and a synthetic recording at a disposable loopback endpoint. The test verifies isolated transcription, the preview and a single text submission in that order. It checks that A has no effect during recording. At review A and D each send one audio message. Only D requests a transcript. Run it with a signed-in compatible Codex session open. It reads local model and thread metadata. No microphone capture or real chat submission occurs. |
 
 The workspace test normally installs a fresh wheel in a disposable home. To reuse a verified local installation, set `QVM_TEST_LIB="$HOME/.local/opt/codex-dictation/direct/lib"` for the test process.
 
-**User acceptance.** Select harmless text in Codex and paste it into a local editor. Scroll the transcript and a long shell output. Open a second terminal and confirm it sees the same window. Press Fn+F8, record a pause and scroll up and down over the chat without clicking. Stop, scroll again, replay, then discard. Check the layout and keyboard focus return to Codex. After Enter a temporary transcription turn receives audio and the selected chat receives the displayed text. D sends audio directly to that chat. Verify the transcript appears before work begins. To check persistence after a real restart, save work, run `~/.local/bin/qubes-workspace save`, then shut down normally. The next graphical start should reopen the workspace.
+**User acceptance.** Select harmless text in Codex and paste it into a local editor. Scroll the transcript and a long shell output. Open a second terminal and confirm it sees the same window. Press Fn+F8, record a pause and scroll up and down over the chat without clicking. Stop, scroll again, replay, then discard. Check the layout and keyboard focus return to Codex. At review, Enter uses a temporary transcription turn and delivers the displayed text to the selected chat. A sends the recording with a duration label. D also asks the model to show a transcript before working. To check persistence after a real restart, save work, run `~/.local/bin/qubes-workspace save`, then shut down normally. The next graphical start should reopen the workspace.
 
 ## Rollback
 

@@ -153,7 +153,8 @@ def run_tests(h, display_env=None):
         assert (h / "new").is_file()
         assert mux("show", "-gv", "history-limit") == "7654"
         assert mux("show", "-gv", "mouse") == "on"
-        assert "direct/voice.py" in mux("list-keys", "-T", "root", "F8")
+        binding = "direct/voice.py --open #{pane_id} #{client_pid}"
+        assert binding in mux("list-keys", "-T", "root", "F8")
         assert "tmux-x11-copy" in mux("show-hooks", "-g", "after-load-buffer")
         assert "send-keys -M" in mux("list-keys", "-T", "root", "MouseDrag1Pane")
         assert "copy-mode -e" in mux("list-keys", "-T", "root", "WheelUpPane")
@@ -164,10 +165,16 @@ def run_tests(h, display_env=None):
         mux("unbind-key", "-T", "root", "F8")
         drift = run(setup, "check", success=False)
         assert "Active tmux F8" in drift, drift
+        # A popup pointing to the correct path still blocks chat scrolling.
+        mux("bind-key", "-T", "root", "F8", "display-popup", "-E",
+            str(recorder) + " --open #{pane_id} #{client_pid}")
+        assert binding in mux("list-keys", "-T", "root", "F8")
+        assert "Active tmux F8" in run(setup, "check", success=False)
         assert "Live main preserved" in run(setup, "install")
-        assert "direct/voice.py" in mux("list-keys", "-T", "root", "F8")
+        active = mux("list-keys", "-T", "root", "F8")
+        assert binding in active and "display-popup" not in active
         assert mux("display-message", "-p", identity) == before
-        print("PASS repaired live F8 without restarting tmux or the Codex pane")
+        print("PASS detected missing and popup F8 bindings and repaired F8 without restarting tmux or Codex")
         run(app, "prepare")
         assert mux("list-windows", "-F", "#{window_index}") == "0"
         print("PASS Codex in first pane, scrolling, drag, voice and clipboard bindings")

@@ -372,7 +372,8 @@ def verify_live(tmux):
     helper = str(HOME / ".local/libexec/tmux-x11-copy")
     checks = [
         (["show-options", "-gv", "mouse"], "on"),
-        (["list-keys", "-T", "root", "F8"], str(VOICE / "voice.py") + " --open"),
+        (["list-keys", "-T", "root", "F8"],
+         str(VOICE / "voice.py") + " --open #{pane_id} #{client_pid}"),
         (["show-hooks", "-g", "after-load-buffer[72]"], helper),
         (["show-hooks", "-g", "client-attached[72]"], "qubes-terminal watch"),
         (["show-options", "-sv", "copy-command"], helper),
@@ -381,7 +382,10 @@ def verify_live(tmux):
     good = True
     for cmd, expected in checks:
         result = run(tmux, *cmd, capture_output=True)
-        if result.returncode or expected not in result.stdout:
+        wrong_panel = cmd[-1] == "F8" and (
+            "display-popup" in result.stdout or result.stdout.count(expected) != 1
+        )
+        if result.returncode or expected not in result.stdout or wrong_panel:
             print("[need] Active tmux", cmd[-1], "does not match. Run ./setup install to reload.")
             good = False
     fmt = "#{pane_id} #{mouse} #{alternate_on} #{mouse_any_flag} #{pane_current_command}"

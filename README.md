@@ -21,6 +21,8 @@ To start in a particular project on first launch, add `--start-dir "$HOME/path/t
 
 **Start now** by opening XFCE Terminal or running `"$HOME/.local/bin/qubes-workspace"` in an interactive shell outside tmux. Sign in to Codex in the target qube and review its workspace trust prompt. Use the Qubes device menu to allow the microphone when wanted. On future graphical starts, the desktop entry launches a terminal automatically. Installation inside a running `main` preserves the current windows and starts the saver.
 
+**Verify voice after installing or updating.** Follow the [F8 checklist for the target VM](docs/installation.md#verify-the-f8-recorder) with a signed-in Codex pane open. The expected result is one temporary strip under a scrollable chat with three send choices at review. The repository checkout and the installed copy are separate.
+
 ## Daily use
 
 | Action | Control |
@@ -29,7 +31,8 @@ To start in a particular project on first launch, add `--start-dir "$HOME/path/t
 | Read earlier replies while talking | Hover over the chat above the recorder and scroll with two fingers or a wheel. No click needed. |
 | Stop and review locally | Press Enter or F8, then release the key. Nothing has been sent yet. |
 | Replay or discard | Space to play or return, Esc to discard |
-| Send audio immediately | At review press D. Codex receives the audio and a request to show the transcript first in its reply. |
+| Send audio only | At review press A. Codex receives the recording and its duration, with no request for a transcript. |
+| Send audio and ask for a transcript | At review press D. Codex receives the recording and a request to show the transcript first in its reply. |
 | Send the transcript as your message | At review press Enter. Esc during the 1.5-second preview cancels delivery to the working chat. |
 | Remember text size | Use Ctrl+Plus, Ctrl+Minus or Ctrl+0 in an attached XFCE Terminal. The next AppVM login restores the last zoom level. |
 | Scroll | Two fingers. Codex handles its own transcript. A shell scrolls through tmux history. |
@@ -42,9 +45,11 @@ To start in a particular project on first launch, add `--start-dir "$HOME/path/t
 | Save immediately | `~/.local/bin/qubes-workspace save` |
 | Check recent saves | `~/.local/bin/qubes-workspace status` |
 
-Enter is the reliable option for an in-chat transcript. The recorder uses your Codex sign-in for a separate, temporary OpenAI transcription turn with tools disabled. The preview appears before the working chat receives the transcript. This uses extra time and model capacity. A failed transcription stops delivery. Recognition mistakes are still possible. D sends audio immediately in one request. Visibility of the transcript then depends on the model following the request. No separate window opens. Typed messages and the built-in /voice mode are unaffected.
+Use Enter when you want the transcript saved as your message. The recorder uses your Codex sign-in for a separate, temporary OpenAI transcription turn with tools disabled. The preview appears before the working chat receives the transcript. This uses extra time and model capacity. A failed transcription stops delivery. Recognition mistakes are still possible.
 
-The controls use a temporary pane in the same terminal. Scrolling over the chat leaves the keys with the recorder. If you click into Codex, press F8 to return focus to the recorder before using its controls. Detaching the recording client or switching tmux windows discards an unconfirmed recording. Finish or cancel it before saving a new workspace layout.
+A and D skip the separate transcription step. Both send one message to the selected chat. Only D asks the model to show a transcript in its reply. For long notes the panel shows encoding progress as it prepares ordered audio clips of up to 15 minutes each. The one-hour recording limit is local. Delivery also depends on what the selected model and service accept. Typed messages and the built-in /voice mode are unaffected.
+
+The controls use a temporary pane **below the chat** in the same terminal. Hover over the chat and scroll without clicking, both while recording and during review. If you click into Codex, press F8 there once to return focus to the recorder. Detaching the recording client or switching tmux windows discards an unconfirmed recording. Finish or cancel it before saving a new workspace layout.
 
 Prefix examples assume tmux's standard Ctrl+B. Custom prefix settings survive installation.
 
@@ -70,6 +75,8 @@ git pull --ff-only
 ```
 
 The installer reloads live tmux settings and reports whether the bindings took effect. See [live activation and restarts](docs/installation.md#live-activation-and-restarts) for remaining warnings.
+
+To repeat the [31-minute voice test](docs/installation.md#optional-long-recording-check), use `./tests/voice.py --continuous`. Use `--accelerated` for a faster check of the same amount of audio. Both use synthetic speech and a disposable local server.
 
 Review any conflicts. Use `--replace` only after reading the listed files. It backs up and replaces dedicated helpers and allows the managed tmux settings to take precedence. `./setup rollback` restores the last changed file set and refuses to overwrite later edits. Restart the session when safe for a full rollback. Keep the old files and user state until satisfied. See [installation and rollback](docs/installation.md).
 

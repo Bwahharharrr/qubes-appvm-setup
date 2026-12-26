@@ -81,6 +81,43 @@ def sample():
     a=subprocess.check_output(['espeak-ng','-v','en-gb','-s','150','--stdout','Checking a test voice message for the terminal.'])
     return subprocess.check_output(['ffmpeg','-nostdin','-v','error','-i','pipe:0','-ar','16000','-ac','1','-f','s16le','pipe:1'],input=a)
 
+def feed_long(paced):
+    """Replace parec in the disposable server only. No microphone access."""
+    import hashlib
+    block=voice.BPS//20
+    cycle=Path("sample.raw").read_bytes().ljust(9*voice.BPS,b"\0")
+    assert len(cycle)==9*voice.BPS
+    digest=hashlib.sha256()
+    started=time.monotonic()
+    for index in range(31*60*20):
+        pos=(index*block)%len(cycle)
+        data=bytes(block) if 11*60<=index//20<13*60 else cycle[pos:pos+block]
+        digest.update(data)
+        if paced:
+            time.sleep(max(0,started+(index+1)/20-time.monotonic()))
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+    Path("sent.sha").write_text(digest.hexdigest())
+    time.sleep(90)  # Keep the pipe open until the synthetic stop key.
+
+def verify_long(srv):
+    assert len(srv.requests)==1, 'Expected one delivery and no transcription turn'
+    user=[x for x in srv.requests[0]['input'] if x.get('role')=='user'][-1]['content']
+    assert [x['type'] for x in user]==['input_text']+['input_audio']*3
+    assert user[0]['text']=='Voice message (31:00)'
+    durations=[]
+    for item in user[1:]:
+        prefix,data=item['audio_url'].split(',',1)
+        assert prefix=='data:audio/ogg;base64'
+        raw=base64.b64decode(data,validate=True)
+        # Opus timestamps use 48 kHz. Remove the encoder's initial delay.
+        header=raw.index(b'OpusHead')
+        delay=int.from_bytes(raw[header+10:header+12],'little')
+        end=raw.rindex(b'OggS')+6
+        durations.append((int.from_bytes(raw[end:end+8],'little')-delay)/48000)
+    assert durations==[900,900,60],durations
+    print('A sent one message with three complete clips (15, 15, 1 minute) and no transcript request.')
+
 def verify(srv,watch,expected):
     methods=set()
     while True:
@@ -102,7 +139,9 @@ def verify(srv,watch,expected):
     assert len(notes)==1 and notes[0].splitlines()[-1]=="Checking a test voice message for the terminal."
     print("Verified one tool-free audio request, then one visible text-only request.")
 
-if __name__=='__main__':
+if __name__=='__main__' and sys.argv[1:] in (['--continuous'],['--accelerated']):
+    feed_long(sys.argv[1]=='--continuous')
+elif __name__=='__main__':
  with server() as (d,srv,watch,tid):
     t=voice.choose(tid)
     assert t['id']==tid

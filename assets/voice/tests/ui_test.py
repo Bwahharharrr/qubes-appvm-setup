@@ -1,7 +1,10 @@
 import os,termios,struct,subprocess,pathlib,sys,fcntl,time,select,re,pty,tempfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from trial import server,voice,sample,verify,base
+from trial import server,voice,sample,verify,verify_long,base
+if sys.argv[1:] not in ([],['--continuous'],['--accelerated']):
+ raise SystemExit('Choose --continuous or --accelerated for an optional 31-minute test.')
+long_mode=sys.argv[1] if len(sys.argv)>1 else None
 with server() as (where,srv,watch,tid):
  D=Path(where)
  os.chdir(D)
@@ -30,6 +33,16 @@ D=Path(__file__).parent
 voice.SOCKET=D/'probe.sock'
 assert str(voice.SOCKET).startswith('/tmp/voice-test-')
 voice.CAPTURE=['/usr/bin/python3','-c','import sys,time;sys.stdout.buffer.write(open(sys.argv[1],"rb").read());sys.stdout.buffer.flush();time.sleep(60)',str(D/'sample.raw')]
+if {long_mode!r}:
+ import hashlib
+ voice.CAPTURE=[sys.executable,'-I','-B',{str(base/'direct/tests/trial.py')!r},{long_mode!r}]
+ record=voice.record
+ def observe(*args):
+  pcm=record(*args)
+  assert len(pcm)==31*60*voice.BPS
+  (D/'captured.sha').write_text(hashlib.sha256(pcm).hexdigest())
+  return pcm
+ voice.record=observe
 voice.PLAY=['/usr/bin/python3','-c','import sys;open(sys.argv[1],"wb").write(sys.stdin.buffer.read())',str(D/'replay.raw')]
 voice.main()
 ''')
@@ -61,7 +74,7 @@ voice.main()
    read_for(.16)
    if s in text():
     if s=='Confirm and send':
-     for required in ('Listen back','Cancel and discard','Direct audio','Space','Esc','Enter','Nothing sent yet'):
+     for required in ('Listen back','Cancel and discard','Direct audio','Audio only','Space','Esc','Enter','Nothing sent yet'):
       assert required in text(), (required,text()[-700:])
     buf=b''
     return
@@ -70,27 +83,76 @@ voice.main()
   global buf
   buf=b""
   os.write(master,k)
- def scroll():
+ def scroll(expected_height=7):
   panel=command('display','-p','#{pane_id}')
   assert panel!='%0' and command('display','-pt',panel,'#{pane_in_mode}')=='0'
+  bottom=int(command('display','-pt','%0','#{pane_bottom}'))
+  top,height=map(int,command('display','-pt',panel,'#{pane_top} #{pane_height}').split())
+  assert top==bottom+2 and height==expected_height, 'Expected the recorder directly below Codex'
   for button,position in ((64,1),(65,0)):
-   key(f"\x1b[<{button};42;8M".encode())
+   key(f"\x1b[<{button};12;3M".encode())
    read_for(.35)
    assert f'Chat position {position}' in command('capture-pane','-pt','%0'), text()[-300:]
    assert command('display','-p','#{pane_id}')==panel
   # A wheel over the controls must keep the keys responsive.
-  key(b'\x1b[<64;42;27M')
+  key(f'\x1b[<64;12;{top+2}M'.encode())
   read_for(.25)
   assert command('display','-pt',panel,'#{pane_in_mode}')=='0'
   assert not srv.requests and not (D/'pane-input').exists()
+ def long_recording():
+  global buf
+  print('31-minute synthetic recording',long_mode,'including two minutes of silence')
+  key()
+  wait('Stop and review',timeout=12)
+  start=time.monotonic()
+  checkpoint=60
+  while not (D/'sent.sha').is_file():
+   read_for(.35)
+   buf=b''
+   elapsed=time.monotonic()-start
+   assert elapsed<1930 and not srv.requests
+   if elapsed>=checkpoint:
+    assert 'Stop and review' in command('capture-pane','-p')
+    print('Recording',int(elapsed),'seconds, no requests')
+    if checkpoint in (60,840,1800):scroll()
+    checkpoint+=60
+  read_for(.65)
+  if long_mode=='--continuous':assert time.monotonic()-start>=1859
+  key(b'\r')
+  wait('Audio only',timeout=10)
+  read_for(1)
+  assert '31:00' in command('capture-pane','-p') and not srv.requests
+  assert (D/'sent.sha').read_bytes()==(D/'captured.sha').read_bytes()
+  print('Capture matched the full source byte for byte. Testing A on loopback.')
+  key(b'a')
+  start=time.monotonic()
+  previous=''
+  while not srv.requests:
+   read_for(.35)
+   buf=b''
+   # The recorder can close as soon as Codex accepts turn/start. The
+   # local provider may still be receiving the multi-megabyte request.
+   panel=command('capture-pane','-p')
+   assert 'No automatic retry' not in panel and time.monotonic()-start<525,panel[:300]
+   status=next((line.strip() for line in panel.splitlines() if 'Encoding clip' in line),'')
+   if status and status!=previous:
+    print(status)
+    previous=status
+  read_for(2)
+  verify_long(srv)
+  assert command('display','-p','#{window_layout}')==layout
+  assert not (D/'pane-input').exists() and not command('list-buffers')
  try:
   read_for(1.0)
   assert command('display','-p','#{pane_current_command}')=='codex'
   layout=command('display','-p','#{window_layout}')
+  if long_mode:
+   long_recording()
+   sys.exit(0)
   key()
   wait('Stop and review')
   scroll()
-  print('Native wheel up/down scroll the live chat during recording with keyboard focus in the panel')
+  print('A bottom pane keeps keyboard focus while the chat above scrolls in both directions')
   read_for(1.15)
   assert len(srv.requests)==0
   key(b'\x1b')
@@ -99,6 +161,21 @@ voice.main()
   assert command('display','-p','#{window_layout}')==layout
   assert command('display','-p','#{pane_id}')=='%0'
   print('Esc discards during recording')
+  command('resize-window','-x','32','-y','12')
+  assert command('display','-p','#{pane_width} #{pane_height}')=='32 12'
+  key()
+  wait('Stop and review')
+  scroll(6)
+  key(b'\r')
+  wait('Audio only')
+  scroll(6)
+  menu=command('capture-pane','-p')
+  assert all(label in menu for label in ('Play','Discard','Send transcript','Audio + transcript','Audio only')),menu
+  key(b'\x1b')
+  read_for(1.15)
+  command('resize-window','-A')
+  assert command('display','-p','#{window_layout}')==layout
+  print('At 32x12 all five choices fit below a scrollable chat during review')
   side=command('split-window','-hdP','-F','#{pane_id}','sleep 120')
   assert re.fullmatch(r'%\d+',side)
   command('resize-pane','-Z','-t','%0')
@@ -166,6 +243,27 @@ voice.main()
   assert record.get('text',{}).get('format',{}).get('type')!='json_schema'
   assert not (D/'pane-input').exists() and not command('list-buffers')
   print('D sends audio once directly to the working chat with an in-chat transcript request.')
+  read_for(.8)
+  key()
+  wait('Stop and review')
+  read_for(.8)
+  key(b'a')
+  read_for(.5)
+  assert len(srv.requests)==3 and 'Stop and review' in command('capture-pane','-p')
+  key(b'\r')
+  wait('Confirm and send')
+  read_for(.8)
+  assert len(srv.requests)==3
+  key(b'A')
+  wait('received your audio',timeout=12)
+  read_for(1.3)
+  assert len(srv.requests)==4, 'Audio only must send a single request'
+  last=[x for x in srv.requests[-1]['input'] if x.get('role')=='user'][-1]['content']
+  assert [x['text'] for x in last if 'text' in x]==['Voice message ('+voice.stamp(len(pcm)/voice.BPS)+')']
+  assert voice.DIRECT_REQUEST not in json.dumps(last)
+  assert voice.encode(pcm,False)['url'] in json.dumps(last)
+  assert not (D/'pane-input').exists() and not command('list-buffers')
+  print('A during recording did nothing. A at review sent one message with duration and audio only.')
   key()
   wait('Stop and review')
   assert command('display','-p','#{window_panes}')=='2'
@@ -181,7 +279,7 @@ voice.main()
    time.sleep(.1)
   assert command('display','-p','#{window_panes}')=='1'
   assert command('display','-p','#{window_layout}')==layout
-  assert len(srv.requests)==3 and not (D/'pane-input').exists()
+  assert len(srv.requests)==4 and not (D/'pane-input').exists()
   print('F8 refocuses a single recorder. Detach discards unconfirmed audio and restores the layout.')
  finally:
   command('kill-server')

@@ -256,20 +256,22 @@ def choice(key_name,action,color,width,key_width):
             f"\033[1m{fit(action,width-len(keycap)-len(gap))}{RESET}")
 
 
-def panel(title,state,detail,actions,bar="",note=""):
+def panel(title,state,detail,actions,bar="",note="",shortcuts=""):
     width,height=size()
     heading=fit(title,width)
     if len(heading)+len(state)+2<=width:
         heading+=state.rjust(width-len(heading))
     rows=[f"\033[1m{heading}{RESET}"]
-    if detail and height>=len(actions)+3:
+    if detail and height>=len(actions)+3+bool(shortcuts):
         rows.append(fit(detail,width))
     if height>=9:
         rows.append(f"\033[2m{'─'*width}{RESET}")
     if bar and height>=6:
         rows.append(bar)
-    if note and len(rows)+1+len(actions)<=height:
+    if note and len(rows)+1+len(actions)+bool(shortcuts)<=height:
         rows.append(fit(note,width))
+    if shortcuts:
+        rows.append(shortcuts)
     key_width=max(9,max(len(key)+2 for key,_,_ in actions))
     separate=len(rows)+2*len(actions)<=height
     for key_name,action,color in actions:
@@ -318,10 +320,17 @@ def recording_screen(chat,elapsed,db,no_signal):
 
 def review_screen(chat,seconds):
     width,_=size()
+    if width>=61:
+        shortcuts=choice("Space","Listen back",117,width,9)+"    "+choice("Esc","Cancel and discard",217,width,9)
+    elif width>=45:
+        shortcuts="[Space] Listen back  [Esc] Cancel and discard"
+    else:
+        shortcuts="[Space] Play  [Esc] Discard"
     panel("Review voice message" if width>=37 else "Review",stamp(seconds)+"   Mic off","To  "+label(chat),
-          [("Space","Listen back",117),("Esc","Cancel and discard",217),
-           ("Enter","Confirm and send transcript" if width>=41 else "Confirm and send",121),
-           ("D","Direct audio · request transcript in reply" if width>=56 else "Direct audio",222)],
+          [("Enter","Confirm and send transcript" if width>=41 else "Send transcript",121),
+           ("D","Direct audio · request transcript in reply" if width>=56 else "Audio + transcript",222),
+           ("A","Audio only · no transcript request" if width>=47 else "Audio only",159)],
+          shortcuts=shortcuts,
           note="Nothing sent yet. Press a key below." if width>=36 else "Nothing sent yet.")
 
 
@@ -504,7 +513,7 @@ def review(chat,data):
             k=key()
         if k=="cancel":
             return False
-        if k in ("enter","d"):
+        if k in ("enter","d","a"):
             return k
         if k in (" ","r") and not play(data):
             return False
@@ -645,13 +654,17 @@ DIRECT_REQUEST = (
 )
 
 
-def send_direct(pane,original,chat,data,progress):
+def send_direct(pane,original,chat,data,progress,*,request_transcript=True):
     progress("Preparing audio")
     if not data:
         raise Problem("No recording. Nothing sent.")
     title="Voice message ("+stamp(len(data)/BPS)+")"
-    items=[{"type":"text","text":title+" · "+DIRECT_REQUEST,"text_elements":[]}]
+    if request_transcript:
+        title+=" · "+DIRECT_REQUEST
+    items=[{"type":"text","text":title,"text_elements":[]}]
     for pos in range(0,len(data),CLIP):
+        if len(data)>CLIP:
+            progress(f"Encoding clip {pos//CLIP+1}/{(len(data)+CLIP-1)//CLIP}")
         items.append(encode(memoryview(data)[pos:pos+CLIP],len(data)>90*BPS))
     deliver(pane,original,chat,items,progress)
 
@@ -678,9 +691,9 @@ def submit(pane,identity,chat,data,mode="enter"):
     status=["Checking the destination"]
     def progress(stage):
         status[0]=stage
-    def run(title,fn,*args):
+    def run(title,fn,*args,**kwargs):
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            pending=pool.submit(fn,*args,progress)
+            pending=pool.submit(fn,*args,progress,**kwargs)
             while not pending.done():
                 elapsed=time.monotonic()-started
                 spin="|/-\\"[int(elapsed*6)%4]
@@ -688,8 +701,9 @@ def submit(pane,identity,chat,data,mode="enter"):
                      status[0],"Microphone off. No need to press Enter again.")
                 concurrent.futures.wait([pending],timeout=0.16)
             return pending.result()
-    if mode=="d":
-        run("Sending voice message",send_direct,pane,identity,chat,data)
+    if mode in ("a","d"):
+        run("Sending audio only" if mode=="a" else "Sending voice message",
+            send_direct,pane,identity,chat,data,request_transcript=mode=="d")
         return True
     if mode!="enter":
         return False
@@ -733,7 +747,7 @@ def main():
         if not submit(pane,identity,chat,data,mode):
             return
         del data
-        show("Codex received your audio" if mode=="d" else "Codex received your transcript",label(chat),color=32)
+        show("Codex received your transcript" if mode=="enter" else "Codex received your audio",label(chat),color=32)
         time.sleep(.6)
     except KeyboardInterrupt:
         return
