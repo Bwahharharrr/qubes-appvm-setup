@@ -52,7 +52,11 @@ Switching tmux windows or detaching the originating terminal discards unconfirme
 
 On 26 December 2026 the user tested all three choices in the source AppVM. A delivered a short recording with its duration and no transcript instruction. D produced a transcript at the start of the assistant reply. Enter produced a user message headed **Voice transcript**. The user also confirmed that scrolling worked while recording.
 
-The disposable tests checked the bottom split at normal and minimum pane sizes, scrolling and focus during recording and review, isolation, preview before delivery, playback, cancellation, accidental double Enter, a changed destination and both direct audio choices. The accelerated test delivered 31 minutes of synthetic audio in one message to the local test server. Test recognition with a live microphone on each new VM.
+The disposable tests checked the bottom split at normal and minimum pane sizes, scrolling and focus during recording and review, isolation, preview before delivery, playback, cancellation, accidental double Enter, a changed destination and both direct audio choices.
+
+**31-minute test on 26 December 2026.** A synthetic source ran at normal speed through the recorder in an isolated tmux session. It included two minutes of silence. The test scrolled the chat during recording, including at minute 30. All 59,520,000 bytes of captured audio matched the source. There were no requests before confirmation. Pressing A at review delivered one message to the local test server, with only the duration label and three Opus clips lasting 900, 900 and 60 seconds. Encoding and local delivery took about 2 minutes 22 seconds on this VM. The accelerated check also passed.
+
+This establishes local capture and packaging under the tested conditions. It does not establish that a physical mic will stay connected or that a remote service will accept or understand a 31-minute recording. Let the user test live input on each target VM.
 
 ## Receiving agent setup
 
