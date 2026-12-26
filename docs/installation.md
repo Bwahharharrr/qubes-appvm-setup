@@ -51,6 +51,14 @@ An archive has no Git metadata. To update, transfer a fresh archive to a new dir
 - `./setup check` compares the installed configuration against the checkout. It checks live tmux settings when a server is present. A fresh install needs to launch once before the watcher can report success. It cannot independently verify the user's hardware or GitHub account.
 - The dependency `websockets==16.1.1` lives under `~/.local/opt/codex-dictation/direct/lib`. No global Python packages are changed. The voice helper uses a shared local app-server and requires a model that advertises audio support. Recheck after CLI upgrades.
 
+### Live activation and restarts
+
+Every installation reloads the managed fragment on a running tmux server, even when the files already match. Both install and check verify mouse support, F8, the clipboard command, hook 72 and prefix Y. They also flag Codex panes without mouse tracking or the alternate screen. The check command only inspects state. With no server, the first launch applies the settings.
+
+- If the live checks pass, leave tmux and Codex running. The next F8 popup and clipboard action use the installed helpers. Bash and autostart changes apply to new shells and future desktop logins.
+- If a binding is missing, rerun `./setup install` and check for conflicting overrides. For a pane warning, retry at the normal Codex prompt and inspect session mouse settings and CLI launch flags.
+- When a change genuinely requires a fresh process, save the workspace and verify the snapshot first. Restart only the affected component when safe, resume the intended chat and rerun `./setup check` and `qubes-workspace status`. If doing so would interrupt active work, discard input or end the installing agent's session, report the specific blocker and arrange a safe handoff. The installer never kills live panes or the server automatically.
+
 ### Migrating an existing tmux workspace
 
 Before installation, check `tmux list-sessions`, `tmux show-hooks -g after-load-buffer` and the desktop entries in `~/.config/autostart`. Back up any retired launcher outside the autostart directory. Keep unrelated hooks. An older unindexed `after-load-buffer` hook can still run alongside slot 72, even after `--replace`. If it copies ordinary buffers, remove that specific hook from the configuration and unset its verified live index. Review existing F8 bindings before installing the voice recorder.

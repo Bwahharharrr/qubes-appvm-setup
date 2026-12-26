@@ -283,6 +283,41 @@ def undo(folder, partial=False):
     print("Configuration files restored. Existing tmux clients keep their settings until restart.")
 
 
+def verify_live(tmux):
+    """Verify the running server without reading transcripts or interrupting jobs."""
+    helper = str(HOME / ".local/libexec/tmux-x11-copy")
+    checks = [
+        (["show-options", "-gv", "mouse"], "on"),
+        (["list-keys", "-T", "root", "F8"], str(VOICE / "voice.py")),
+        (["show-hooks", "-g", "after-load-buffer[72]"], helper),
+        (["show-options", "-sv", "copy-command"], helper),
+        (["list-keys", "-T", "prefix", "Y"], helper + " --recover"),
+    ]
+    good = True
+    for cmd, expected in checks:
+        result = run(tmux, *cmd, capture_output=True)
+        if result.returncode or expected not in result.stdout:
+            print("[need] Active tmux", cmd[-1], "does not match. Run ./setup install to reload.")
+            good = False
+    fmt = "#{pane_id} #{mouse} #{alternate_on} #{mouse_any_flag} #{pane_current_command}"
+    panes = run(tmux, "list-panes", "-a", "-F", fmt, capture_output=True, check=True)
+    review = False
+    for line in panes.stdout.splitlines():
+        if not line.endswith(" codex"):
+            continue
+        pane, mouse, alternate, tracking, _ = line.split(" ", 4)
+        if mouse != "1":
+            print("[warn]", pane, "has a session mouse override. Review it before restarting.")
+            review = True
+        if alternate != "1" or tracking != "1":
+            print("[warn]", pane, "Codex mouse tracking or alternate screen inactive."
+                  " Check launch options and retry at the prompt before relaunching this pane.")
+            review = True
+    if good and not review:
+        print("[ok] Live settings verified. No tmux or Codex restart needed for these bindings.")
+    return good
+
+
 def install(args):
     if args.install_codex and not args.dry_run:
         install_codex()
@@ -373,6 +408,11 @@ def install(args):
         print("Live main preserved. Workspace saving enabled.")
     else:
         print("Open XFCE Terminal or start the AppVM normally to join main.")
+    if live:
+        if not verify_live(tmux):
+            raise SystemExit("Live configuration incomplete. Review overrides before restarting.")
+    else:
+        print("No tmux server running. Settings apply on first launch.")
 
 
 def check(args):
@@ -410,15 +450,7 @@ def check(args):
     if good and ok(settings["tmux"], "list-sessions"):
         if not ok(settings["tmux"], "has-session", "-t", "=main"):
             print("[warn] No main session. The saver does not track other sessions. See docs/installation.md.")
-        checks = [
-            (["show-options", "-gv", "mouse"], "on"),
-            (["list-keys", "-T", "root", "F8"], str(VOICE / "voice.py")),
-            (["show-hooks", "-g", "after-load-buffer"], "tmux-x11-copy"),
-        ]
-        for cmd, expected in checks:
-            if expected not in run(settings["tmux"], *cmd, capture_output=True).stdout:
-                good = False
-                print("[need] Active tmux", cmd[-1])
+        good = verify_live(settings["tmux"]) and good
     if not good:
         raise SystemExit("Check failed. Review the items above.")
     print(

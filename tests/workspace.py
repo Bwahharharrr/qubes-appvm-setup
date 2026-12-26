@@ -131,6 +131,15 @@ def run_tests(h, display_env=None):
         assert "send-keys -M" in mux("list-keys", "-T", "root", "MouseDrag1Pane")
         assert "copy-mode -e" in mux("list-keys", "-T", "root", "WheelUpPane")
         assert "codex" == mux("list-panes", "-F", "#{pane_current_command}")
+        # Repair live drift without losing the session or replacing the pane process.
+        identity = "#{pid} #{session_id} #{pane_pid}"
+        before = mux("display-message", "-p", identity)
+        mux("unbind-key", "-T", "root", "F8")
+        assert "Active tmux F8" in run(setup, "check", success=False)
+        assert "Live main preserved" in run(setup, "install")
+        assert "direct/voice.py" in mux("list-keys", "-T", "root", "F8")
+        assert mux("display-message", "-p", identity) == before
+        print("PASS repaired live F8 without restarting tmux or the Codex pane")
         run(app, "prepare")
         assert mux("list-windows", "-F", "#{window_index}") == "0"
         print("PASS Codex in first pane, scrolling, drag, voice and clipboard bindings")

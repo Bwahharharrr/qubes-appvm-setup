@@ -57,6 +57,8 @@ git pull --ff-only
 ./setup check
 ```
 
+The installer reloads live tmux settings and reports whether the bindings took effect. See [live activation and restarts](docs/installation.md#live-activation-and-restarts) for remaining warnings.
+
 Review any conflicts. Use `--replace` only after reading the listed files. It backs up and replaces dedicated helpers and allows the managed tmux settings to take precedence. `./setup rollback` restores the last changed file set and refuses to overwrite later edits. Restart the session when safe for a full rollback. Keep the old files and user state until satisfied. See [installation and rollback](docs/installation.md).
 
 ## Guides
