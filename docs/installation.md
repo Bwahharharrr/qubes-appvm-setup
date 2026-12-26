@@ -51,6 +51,20 @@ An archive has no Git metadata. To update, transfer a fresh archive to a new dir
 - `./setup check` compares the installed configuration against the checkout. It checks live tmux settings when a server is present. A fresh install needs to launch once before the watcher can report success. It cannot independently verify the user's hardware or GitHub account.
 - The dependency `websockets==16.1.1` lives under `~/.local/opt/codex-dictation/direct/lib`. No global Python packages are changed. The voice helper uses a shared local app-server and requires a model that advertises audio support. Recheck after CLI upgrades.
 
+### Migrating an existing tmux workspace
+
+Before installation, check `tmux list-sessions`, `tmux show-hooks -g after-load-buffer` and the desktop entries in `~/.config/autostart`. Back up any retired launcher outside the autostart directory. Keep unrelated hooks. An older unindexed `after-load-buffer` hook can still run alongside slot 72, even after `--replace`. If it copies ordinary buffers, remove that specific hook from the configuration and unset its verified live index. Review old F8 bindings and move any shortcut you want to keep to an unused key.
+
+The saver tracks only `main`. If the intended session has another name and no `main` exists, you can adopt it without closing panes. Check whether old launchers or scripts depend on the old name first. Replace OLD with the session name.
+
+```bash
+tmux rename-session -t '=OLD' main
+~/.local/bin/qubes-workspace save
+~/.local/bin/qubes-workspace arm
+```
+
+After about ten seconds, run `~/.local/bin/qubes-workspace status` and check for a recent good snapshot. If you prefer a separate workspace, leave the existing session alone and open a new terminal to start `main`.
+
 ## Verification
 
 Run these from the checkout after installation. The tests leave the user's live tmux server alone.

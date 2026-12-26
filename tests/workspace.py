@@ -83,7 +83,13 @@ def run_tests(h, display_env=None):
     src = os.getenv("QVM_TEST_LIB")
     if src:
         shutil.copytree(src, h / ".local/opt/codex-dictation/direct/lib")
-    assert "Would update" in run(setup, "install", "--dry-run", "--start-dir", wd)
+    # Legacy unindexed clipboard hooks survive adding the managed slot 72.
+    config = h / ".tmux.conf"
+    config.write_text(initial + "set-hook -g after-load-buffer 'display-message legacy'\n")
+    preview = run(setup, "install", "--dry-run", "--start-dir", wd)
+    assert "Would update" in preview and "Review before replacement:" in preview
+    assert "Unindexed after-load-buffer" in preview
+    config.write_text(initial)
     assert not app.exists()
     run(setup, "install", "--start-dir", wd)
     repeated = run(setup, "install")

@@ -312,8 +312,11 @@ def install(args):
                 conflicts.append(path)
         changes[path] = (content, mode)
     original = read(tmux_config())
+    legacy_hook = re.search(r"(?m)^\s*set-hook\s+.*?\bafter-load-buffer(?=\s)", original)
+    if legacy_hook:
+        print("[warn] Unindexed after-load-buffer hook. Review duplicate clipboard writes before using --replace.")
     if MANAGED not in original and files[FRAGMENT][0] not in original:
-        if re.search(
+        if legacy_hook or re.search(
             r"(?m)^(?!\s*#).*(?:\bF8\b|after-load-buffer\[72\]|copy-command|bind(?:-key)? Y |codex-dictation/.+conf)",
             original,
         ):
@@ -401,8 +404,12 @@ def check(args):
             )
             and good
         )
-        run(str(WORKSPACE), "status")
+        if run(str(WORKSPACE), "status").returncode:
+            print("[need] Workspace status command failed")
+            good = False
     if good and ok(settings["tmux"], "list-sessions"):
+        if not ok(settings["tmux"], "has-session", "-t", "=main"):
+            print("[warn] No main session. The saver does not track other sessions. See docs/installation.md.")
         checks = [
             (["show-options", "-gv", "mouse"], "on"),
             (["list-keys", "-T", "root", "F8"], str(VOICE / "voice.py")),
