@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -141,9 +142,14 @@ def capture():
             name = mux("display-message", "-p", "-t", wid, "#{window_name}")
             if name and name.isprintable() and "#" not in name and len(name) <= 128:
                 window["name"] = name
-        fmt = "#{pane_active}\t#{pane_tty}\t#{pane_current_command}\t#{pane_current_path}"
+        # The temporary voice controls must never become a shell on restore.
+        # Match in tmux so no command-line text enters the saved workspace.
+        fmt = ("#{m:*--qubes-voice-panel*,#{pane_start_command}}\t#{window_layout}\t"
+               "#{pane_active}\t#{pane_tty}\t#{pane_current_command}\t#{pane_current_path}")
         for row in mux("list-panes", "-t", wid, "-F", fmt).splitlines():
-            focused, tty, command, cwd = row.split("\t", 3)
+            transient, current, focused, tty, command, cwd = row.split("\t", 5)
+            if transient == "1" or current != layout:
+                return None
             pane = dict(active=focused == "1", cwd=directory(cwd), codex=command == "codex")
             if pane["codex"]:
                 pane["thread"] = running_thread(tty)
@@ -160,7 +166,10 @@ def capture():
 
 def snapshot():
     with lock("write.lock"):
-        content = json.dumps(capture(), sort_keys=True, indent=2) + "\n"
+        captured = capture()
+        if captured is None:
+            return False
+        content = json.dumps(captured, sort_keys=True, indent=2) + "\n"
         if SAVE.is_file() and SAVE.read_text() == content:
             return
         with tempfile.NamedTemporaryFile(mode="w", dir=STATE, delete=False) as stream:
@@ -287,6 +296,9 @@ def arm():
 
 
 def watch():
+    # A signal exit from a tmux run-shell job would take over the user's
+    # terminal with a view-mode notification during a managed upgrade.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     guard = lock("watch.lock", wait=False)
     if guard is None:
         return
@@ -317,7 +329,9 @@ def main():
     if mode == "watch":
         return watch()
     if mode == "save":
-        return snapshot()
+        if snapshot() is False:
+            print("Keeping the previous workspace while the voice panel is open or the layout changes.")
+        return
     if mode == "arm":
         return arm()
     if mode == "status":

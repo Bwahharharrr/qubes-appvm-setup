@@ -6,13 +6,19 @@ with server() as (where,srv,watch,tid):
  D=Path(where)
  os.chdir(D)
  (D/'codex').symlink_to('/usr/bin/python3')
- (D/'pane.py').write_text("""import os,tty
+ (D/'pane.py').write_text("""import os,tty,re
 tty.setraw(0)
-os.write(1,b'\\033[?2004hready')
+os.write(1,b'\\033[?1049h\\033[?1002h\\033[?1006h\\033[?2004hready')
+position=0
 while True:
  data=os.read(0,65536)
  if not data:break
- with open("pane-input","ab") as f:f.write(data)
+ for code in re.findall(rb'\\x1b\\[<(64|65);[0-9]+;[0-9]+M',data):
+  position+=1 if code==b"64" else -1
+  os.write(1,b"\\033[2;1HChat position "+str(position).encode()+b"\\033[K")
+ rest=re.sub(rb'\\x1b\\[<(64|65);[0-9]+;[0-9]+M',b'',data)
+ if rest:
+  with open("pane-input","ab") as f:f.write(rest)
 """)
  pcm=sample()
  (D/'sample.raw').write_bytes(pcm)
@@ -64,22 +70,56 @@ voice.main()
   global buf
   buf=b""
   os.write(master,k)
+ def scroll():
+  panel=command('display','-p','#{pane_id}')
+  assert panel!='%0' and command('display','-pt',panel,'#{pane_in_mode}')=='0'
+  for button,position in ((64,1),(65,0)):
+   key(f"\x1b[<{button};42;8M".encode())
+   read_for(.35)
+   assert f'Chat position {position}' in command('capture-pane','-pt','%0'), text()[-300:]
+   assert command('display','-p','#{pane_id}')==panel
+  # A wheel over the controls must keep the keys responsive.
+  key(b'\x1b[<64;42;27M')
+  read_for(.25)
+  assert command('display','-pt',panel,'#{pane_in_mode}')=='0'
+  assert not srv.requests and not (D/'pane-input').exists()
  try:
   read_for(1.0)
   assert command('display','-p','#{pane_current_command}')=='codex'
+  layout=command('display','-p','#{window_layout}')
   key()
   wait('Stop and review')
+  scroll()
+  print('Native wheel up/down scroll the live chat during recording with keyboard focus in the panel')
   read_for(1.15)
   assert len(srv.requests)==0
   key(b'\x1b')
   read_for(1.15)
   assert len(srv.requests)==0
+  assert command('display','-p','#{window_layout}')==layout
+  assert command('display','-p','#{pane_id}')=='%0'
   print('Esc discards during recording')
+  side=command('split-window','-hdP','-F','#{pane_id}','sleep 120')
+  assert re.fullmatch(r'%\d+',side)
+  command('resize-pane','-Z','-t','%0')
+  fmt='#{window_layout} #{pane_id} #{window_zoomed_flag}'
+  zoomed=command('display','-p',fmt)
+  assert zoomed.endswith(' %0 1')
+  key()
+  wait('Stop and review')
+  scroll()
+  key(b'\x1b')
+  read_for(1.15)
+  assert command('display','-p',fmt)==zoomed
+  command('kill-pane','-t',side)
+  print('A zoomed Codex pane regains its original layout, zoom and focus')
   key()
   wait('Stop and review')
   read_for(1.0)
   key()
   wait('Confirm and send')
+  scroll()
+  print('Scrolling during review preserves the captured audio and controls')
   read_for(1.0)
   assert not srv.requests
   key(b' ')
@@ -126,6 +166,23 @@ voice.main()
   assert record.get('text',{}).get('format',{}).get('type')!='json_schema'
   assert not (D/'pane-input').exists() and not command('list-buffers')
   print('D sends audio once directly to the working chat with an in-chat transcript request.')
+  key()
+  wait('Stop and review')
+  assert command('display','-p','#{window_panes}')=='2'
+  command('select-pane','-t','%0')
+  key()
+  read_for(.9)
+  assert command('display','-p','#{window_panes}')=='2'
+  assert command('display','-p','#{pane_id}')!='%0'
+  command('detach-client','-s','test')
+  p.wait(timeout=5)
+  end=time.monotonic()+4
+  while time.monotonic()<end and command('display','-p','#{window_panes}')!='1':
+   time.sleep(.1)
+  assert command('display','-p','#{window_panes}')=='1'
+  assert command('display','-p','#{window_layout}')==layout
+  assert len(srv.requests)==3 and not (D/'pane-input').exists()
+  print('F8 refocuses a single recorder. Detach discards unconfirmed audio and restores the layout.')
  finally:
   command('kill-server')
   p.wait(timeout=3)

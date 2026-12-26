@@ -6,10 +6,13 @@ import hashlib
 import json
 import os
 import re
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -308,12 +311,68 @@ def undo(folder, partial=False):
     print("Configuration files restored. Existing tmux clients keep their settings until restart.")
 
 
+def retire_previous_saver(tmux):
+    """Retire only our old layout saver, never a tmux client or a pane process."""
+    lock = BACKUPS.parent / "watch.lock"
+    if not lock.is_file() or lock.is_symlink():
+        return
+    try:
+        info = lock.stat()
+        identity = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
+        for line in Path("/proc/locks").read_text().splitlines():
+            fields = line.split()
+            if fields[1:4] != ["FLOCK", "ADVISORY", "WRITE"] or fields[5] != identity:
+                continue
+            pid = int(fields[4])
+            proc = Path("/proc") / str(pid)
+            fd = os.pidfd_open(pid)
+            try:
+                argv = (proc / "cmdline").read_bytes().split(b"\0")
+                if (proc.stat().st_uid != os.getuid() or
+                        argv != [os.fsencode(PYTHON), b"-I", os.fsencode(WORKSPACE), b"watch", b""]):
+                    print("[warn] Could not verify the old saver. Check it before using F8.")
+                    return
+                poll = select.poll()
+                poll.register(fd, select.POLLIN)
+                # Older versions exited by signal. tmux can open a view-mode
+                # notice on the job's original pane. Never dismiss a pre-existing
+                # mode or send a key to the application in the pane.
+                panes = run(tmux, "list-panes", "-s", "-t", "=main", "-F",
+                            "#{pane_id} #{pane_in_mode} #{pane_width}", capture_output=True, check=True)
+                if any(row.split()[1] != "0" for row in panes.stdout.splitlines()):
+                    print("[warn] A tmux mode is open. Saver refresh deferred until the next session.")
+                    return
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
+                if not poll.poll(3000):
+                    raise RuntimeError("The old workspace saver has not stopped.")
+                time.sleep(.15)
+                for row in panes.stdout.splitlines():
+                    pane, busy, width = row.split()
+                    if busy != "0" or int(width) < 32:
+                        continue
+                    # Match the visible portion in tmux, including on narrow
+                    # terminals. No chat text is captured by the installer.
+                    prefix = f"'exec {WORKSPACE} watch' terminated by signal 15"[:int(width)-8]
+                    match = "#{==:#{pane_mode},view-mode}"
+                    notice = "#{m:" + prefix + "*,#{copy_cursor_line}}"
+                    ok(tmux, "if-shell", "-F", "-t", pane, "#{&&:" + match + "," + notice + "}",
+                       f"send-keys -X -t {pane} cancel")
+                print("Retired the previous workspace saver to apply the new snapshot rules.")
+            finally:
+                os.close(fd)
+            return
+    except ProcessLookupError:
+        pass
+    except (OSError, AttributeError):
+        print("[warn] Check the old workspace saver before using F8. Automatic reload unavailable.")
+
+
 def verify_live(tmux):
     """Verify the running server without reading transcripts or interrupting jobs."""
     helper = str(HOME / ".local/libexec/tmux-x11-copy")
     checks = [
         (["show-options", "-gv", "mouse"], "on"),
-        (["list-keys", "-T", "root", "F8"], str(VOICE / "voice.py")),
+        (["list-keys", "-T", "root", "F8"], str(VOICE / "voice.py") + " --open"),
         (["show-hooks", "-g", "after-load-buffer[72]"], helper),
         (["show-hooks", "-g", "client-attached[72]"], "qubes-terminal watch"),
         (["show-options", "-sv", "copy-command"], helper),
@@ -432,6 +491,8 @@ def install(args):
         print("Configuration already current.")
     if live and ok(tmux, "has-session", "-t", "=main"):
         run(str(WORKSPACE), "save", check=True)
+        if WORKSPACE in changes:
+            retire_previous_saver(tmux)
         run(str(WORKSPACE), "arm", check=True)
         print("Live main preserved. Workspace saving enabled.")
     else:

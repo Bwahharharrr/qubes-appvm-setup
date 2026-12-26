@@ -1,6 +1,6 @@
 # Qubes AppVM setup
 
-Open a new Qubes AppVM in XFCE Terminal with the `main` tmux workspace, Codex in the first pane, touchpad scrolling, local clipboard integration and a push-to-record voice popup. New terminals join the same live session. After shutdown, a local snapshot rebuilds the workspace.
+Open a new Qubes AppVM in XFCE Terminal with the `main` tmux workspace, Codex in the first pane, touchpad scrolling, local clipboard integration and a voice recorder below the chat. New terminals join the same live session. After shutdown, a local snapshot rebuilds the workspace.
 
 ## Quick start
 
@@ -26,6 +26,7 @@ To start in a particular project on first launch, add `--start-dir "$HOME/path/t
 | Action | Control |
 | --- | --- |
 | Start recording | F8 or Fn+F8 inside Codex. Pauses are fine. The recorder stops for review after one hour. |
+| Read earlier replies while talking | Hover over the chat above the recorder and scroll with two fingers or a wheel. No click needed. |
 | Stop and review locally | Press Enter or F8, then release the key. Nothing has been sent yet. |
 | Replay or discard | Space to play or return, Esc to discard |
 | Send audio immediately | At review press D. Codex receives the audio and a request to show the transcript first in its reply. |
@@ -42,6 +43,8 @@ To start in a particular project on first launch, add `--start-dir "$HOME/path/t
 | Check recent saves | `~/.local/bin/qubes-workspace status` |
 
 Enter is the reliable option for an in-chat transcript. The recorder uses your Codex sign-in for a separate, temporary OpenAI transcription turn with tools disabled. The preview appears before the working chat receives the transcript. This uses extra time and model capacity. A failed transcription stops delivery. Recognition mistakes are still possible. D sends audio immediately in one request. Visibility of the transcript then depends on the model following the request. No separate window opens. Typed messages and the built-in /voice mode are unaffected.
+
+The controls use a temporary pane in the same terminal. Scrolling over the chat leaves the keys with the recorder. If you click into Codex, press F8 to return focus to the recorder before using its controls. Detaching the recording client or switching tmux windows discards an unconfirmed recording. Finish or cancel it before saving a new workspace layout.
 
 Prefix examples assume tmux's standard Ctrl+B. Custom prefix settings survive installation.
 

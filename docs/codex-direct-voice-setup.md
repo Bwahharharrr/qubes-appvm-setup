@@ -14,6 +14,8 @@ Give the receiving agent this request, with the actual path from `~/QubesIncomin
 
 ## How it works
 
+F8 opens a temporary six or seven line pane below the chat in the same terminal. The Codex pane keeps drawing while the recorder listens. A tmux `display-popup` would freeze the underlying chat. The full setup also keeps the temporary pane out of saved layouts. Install the matching workspace saver from the repo if you use automatic layout restoration.
+
 F8 uses the existing Codex sign-in and local app server. After Enter on the review screen, the recorder starts a temporary, tool-free transcription thread using the selected chat’s model and provider. It verifies isolation before uploading any audio. The transcriber has no working chat history, project instructions or tools. The recorder displays a preview, checks the same pane and chat again and submits the full transcript as a normal text message. This order is enforced by the recorder. It works in an idle chat or as a follow-up to a running task.
 
 Use a Codex version that supports audio, structured output and isolated dynamic tools. Transcription uses an additional model turn per clip. A missing capability, invalid response, empty transcript or changed destination stops delivery. There is no automatic fallback to sending audio to the working chat. This setup does not change the built-in /voice command.
@@ -22,13 +24,13 @@ Use a Codex version that supports audio, structured output and isolated dynamic 
 
 1. In the normal Codex terminal inside tmux, press **F8** or **Fn+F8**. If prompted, use **N** and **P** to select the intended chat and **Enter** to choose it. Wait for the recording indicator and microphone meter.
 2. Speak and pause as needed. The meter displays up to 44 segments and updates about 12 times per second. It measures the average energy of the last 100 milliseconds of audio. The display does not change the microphone gain or the recorded audio. Silence does not stop the recording. At one hour the recorder stops and waits for review.
-3. Press **Enter** or **F8** to turn off the microphone. Check that the review screen shows the right chat and the duration. Nothing has been sent.
+3. To read earlier replies, move the pointer over the chat above the voice controls and scroll with two fingers or the wheel. No click is required. If you clicked into Codex, press **F8** once to refocus the existing recorder. With the controls focused, press **Enter** or **F8** to turn off the microphone. Scrolling still works during review. Check the chat and duration. Nothing has been sent.
 4. Choose a labelled row. Release the previous key before confirming. A held key or rapid double press can be ignored to prevent an unintended send.
 
    | Key | Action |
    | --- | --- |
    | **Space** | Listen back locally. Press Space again to return to review, or wait for playback to finish. |
-   | **Esc** | Cancel and discard the recording. |
+   | **Esc** or **Ctrl+C** | With the recorder focused, cancel and discard the unconfirmed recording. |
    | **Enter** | Transcribe first. The text will be the message in chat history. |
    | **D** | Send audio immediately and request an in-chat transcript in the reply. |
 
@@ -38,6 +40,8 @@ Use a Codex version that supports audio, structured output and isolated dynamic 
 7. **D** · One native audio message goes directly to the selected chat. It asks for a transcript before the task. The model can skip or mishear that request. The full audio can remain in the conversation. Choose Enter whenever a durable transcript is essential. The helper never sends both versions of a recording, opens another window or tries to append a second prompt.
 
 Until confirmation the recorder holds microphone data in memory. It uploads nothing on cancellation at the recording or review screen. Confirmed audio is processed remotely under the current Codex account. In Enter mode the temporary thread is separate from the saved working conversation. This makes no guarantee about server retention. The working chat can retain the transcript. No helper writes audio or transcripts to files or clipboard. Recordings up to 90 seconds use WAV. Longer recordings use Opus in ordered clips of up to 15 minutes. Enter assembles the text before preview and delivery. D sends all the audio clips together in one message.
+
+Switching tmux windows or detaching the originating terminal discards unconfirmed input. Keep the panel visible until you have finished. A zoomed split may temporarily expose other panes in the same window. Closing the recorder restores the original zoom when the source pane remains selected.
 
 ## Verified on the source AppVM
 
@@ -122,7 +126,7 @@ Check the output and stop on errors. Adapt the paths in `tmux.conf` and `voice.p
 ```
 
 - `meter_test.py` checks volume levels and action labels in full and compact layouts.
-- `check.py` checks the capture device name, tmux syntax, Opus encoding and the changed-pane safeguard. It inspects the local CLI schema, model capabilities and loaded chat metadata with `includeTurns=False`. It never starts a live turn or opens the mic. Expect at least one eligible chat. Confirm the intended chat in the popup.
+- `check.py` checks the capture device name, tmux syntax, Opus encoding and the changed-pane safeguard. It inspects the local CLI schema, model capabilities and loaded chat metadata with `includeTurns=False`. It never starts a live turn or opens the mic. Expect at least one eligible chat. Confirm the intended chat in the panel.
 - `ui_test.py` uses `trial.py`, a temporary tmux server, synthetic speech, a separate local Codex server, and a loopback test endpoint. Expect no requests during recording, stopping, replay or cancellation. Enter must produce one isolated audio request followed by one text request. The following direct-mode test must add exactly one audio request with the transcript instruction. If the model cache or schema differs, inspect the installed build before adapting the tests. Keep the test destination isolated.
 
 ### 4. Activate and persist
@@ -156,9 +160,12 @@ Use this block for a **fresh** install with a standard `~/.tmux.conf`, an existi
 )
 ```
 
-Confirm the binding shows the 68 × 13 popup and `direct/voice.py`. Verify the same binding on a fresh tmux server or at the next normal launch. Avoid restarting a working tmux server.
+Confirm the binding shows `direct/voice.py --open`. Verify the same binding on a fresh tmux server or at the next normal launch. Avoid restarting a working tmux server.
 
 ### 5. Final live check and troubleshooting
+
+- **Scrolling.** Test both directions over a long chat while recording and again during review. Hover above the controls. Check `tmux display-message -p '#{mouse} #{mouse_any_flag} #{alternate_on}'` in the Codex pane with the recorder closed. Expect `1 1 1` on the tested build. Keep at least 32 columns and 12 rows and turn off synchronized typing before recording. If you see a floating box, check the loaded binding for an older `display-popup` command.
+- **Upgrade notice.** If tmux shows a previous workspace saver exiting on signal 15, dismiss that notice with **q**. The active Codex pane should be underneath it. The installer handles that specific legacy notice during a normal upgrade. It leaves existing copy mode alone.
 
 - Ask the user to make a short recording, pause, replay it, then discard it. The chat should stay unchanged. For a second recording, let the user confirm the destination and send. For Enter check the preview, duration, full transcript and that one reply follows. For D check immediate audio submission with the transcript requested in the reply. Synthetic tests cannot check their keyboard, physical mic, speakers or account’s actual delivery.
 - **F8 opens the wrong interface.** Try Fn+F8, leave tmux copy mode, inspect the active server’s root binding and the foreground executable. Typing `/voice` starts a separate workflow. The F8 recorder does not pause an earlier task.
@@ -172,9 +179,10 @@ Confirm the binding shows the 68 × 13 popup and `direct/voice.py`. Verify the s
 ### tmux.conf
 
 ```tmux
-# F8 records a voice message for explicit review and submission. Keep its normal behavior in other applications.
+# Keep Codex live above the recorder so wheel events reach its own scrollback.
+set -g mouse on
 bind-key -T root F8 if-shell -F '#{&&:#{==:#{pane_current_command},codex},#{==:#{pane_in_mode},0}}' {
-    run-shell -b 'exec /usr/bin/tmux display-popup -E -c #{q:client_name} -t #{pane_id} -w 68 -h 13 -d /home/user -T " Voice message " "exec /usr/bin/python3 -I -B /home/user/.local/opt/codex-dictation/direct/voice.py #{pane_id}"'
+    run-shell -b 'exec /usr/bin/python3 -I -B /home/user/.local/opt/codex-dictation/direct/voice.py --open #{pane_id} #{client_pid}'
 } {
     send-keys F8
 }
@@ -189,6 +197,7 @@ import textwrap
 import base64
 import io
 import concurrent.futures
+import fcntl
 import json
 import math
 import os
@@ -227,6 +236,78 @@ RESET = "\033[0m"
 
 class Problem(Exception):
     pass
+
+
+def mux(*args):
+    return subprocess.check_output([TMUX,*args],text=True,timeout=3,stderr=subprocess.DEVNULL).strip()
+
+
+def open_panel(pane,client):
+    """Keep mouse events native to Codex. A tmux popup would freeze that pane."""
+    if not re.fullmatch(r"%\d+",pane) or not client.isdecimal():
+        return
+    with Path(__file__).open("rb") as guard:
+        fcntl.flock(guard,fcntl.LOCK_EX)
+        rows=mux("list-panes","-t",pane,"-F","#{pane_id} #{m:*--qubes-voice-panel*,#{pane_start_command}}")
+        for row in rows.splitlines():
+            pid,recorder=row.split()
+            if recorder=="1":
+                # A click in the transcript may have changed keyboard focus.
+                mux("select-pane","-t",pid)
+                return
+        fmt="#{pane_width} #{pane_height} #{window_zoomed_flag} #{synchronize-panes} #{pane_current_command}"
+        width,height,zoom,sync,command=mux("display-message","-p","-t",pane,fmt).split()
+        if command!="codex":
+            return
+        if sync=="1" or int(height)<12 or int(width)<32:
+            message="Disable synchronized panes before recording." if sync=="1" else "Enlarge the Codex pane for voice."
+            mux("display-message","-t",pane,message)
+            return
+        # Use separate arguments. No user path, chat name or command is evaluated by a shell.
+        options=["-f"] if zoom=="1" else []
+        mux("split-window","-v",*options,"-t",pane,"-l","7" if int(height)>=17 else "6",
+            "-c",str(Path.home()),sys.executable,"-I","-B",str(Path(sys.argv[0]).resolve()),
+            "--qubes-voice-panel",pane,client,zoom)
+
+
+class Panel:
+    """Discard unconfirmed input if its client detaches or hides the recorder."""
+    def __init__(self,pane,client,zoom):
+        self.pane=pane
+        self.client=client
+        self.zoom=zoom=="1"
+        self.own=os.environ["TMUX_PANE"]
+        self.window=mux("display-message","-p","-t",self.own,"#{window_id}")
+        self.next_check=0
+        mux("set-option","-p","-t",self.own,"remain-on-exit","off")
+        self.check()
+
+    def check(self,force=False):
+        if not force and time.monotonic()<self.next_check:
+            return
+        self.next_check=time.monotonic()+.75
+        try:
+            visible=mux("list-clients","-F","#{client_pid} #{window_id} #{window_zoomed_flag}")
+            if f"{self.client} {self.window} 0" not in visible.splitlines():
+                raise KeyboardInterrupt
+            if mux("display-message","-p","-t",self.pane,"#{window_id} #{pane_current_command}")!=self.window+" codex":
+                raise KeyboardInterrupt
+        except subprocess.SubprocessError:
+            raise KeyboardInterrupt from None
+
+    def restore(self):
+        with contextlib.suppress(subprocess.SubprocessError):
+            if mux("display-message","-p","-t",self.own,"#{pane_active}")=="1":
+                mux("select-pane","-t",self.pane)
+                if self.zoom:
+                    # tmux clears zoom when the short-lived panel exits. Wait
+                    # until it has gone and only zoom the original active pane.
+                    mux("run-shell","-bC","-d","0.2","-t",self.pane,
+                        "if-shell -F -t "+self.pane+" '#{&&:#{pane_active},#{==:#{window_zoomed_flag},0}}' "
+                        "'resize-pane -Z -t "+self.pane+"'")
+
+
+panel_state=None
 
 
 def target(pane):
@@ -420,7 +501,7 @@ def meter(db,width):
 
 def recording_screen(chat,elapsed,db,no_signal):
     width,_=size()
-    note="No signal. Check the Qubes microphone." if no_signal else "You can pause. Recording will continue."
+    note="No signal. Check the Qubes microphone." if no_signal else "Scroll over the chat above. Pauses are fine."
     if width<len(note):
         note="No mic signal" if no_signal else "Pauses are fine."
     panel("Recording",stamp(elapsed)+"   Mic on","To  "+label(chat),
@@ -450,6 +531,10 @@ def playback_screen(elapsed,duration):
 
 
 def key():
+    if panel_state:
+        while not select.select([0],[],[],.5)[0]:
+            panel_state.check()
+        panel_state.check()
     k=os.read(0,1)
     if not k or k==b"\x03":
         return "cancel"
@@ -462,6 +547,13 @@ def key():
         if not nxt:
             return "cancel"
         k+=nxt
+        if k==b"\x1b[<":
+            # Consume the entire local mouse report. Scrolling the control
+            # area must never enter copy mode, stop recording or confirm.
+            for _ in range(48):
+                if not select.select([0],[],[],.08)[0] or os.read(0,1) in (b"M",b"m",b""):
+                    break
+            return ""
         if not F8.startswith(k):
             return ""
     if k==F8:
@@ -520,6 +612,8 @@ def record(chat):
         db=METER_FLOOR
         last_tick=last_read=last_signal=start
         while len(data)<LIMIT:
+            if panel_state:
+                panel_state.check()
             now=time.monotonic()
             if now>=tick:
                 # Respond immediately to speech and decay smoothly through pauses.
@@ -558,6 +652,8 @@ def play(data):
         i=0
         start=tick=time.monotonic()
         while proc.poll() is None:
+            if panel_state:
+                panel_state.check()
             now=time.monotonic()
             if now>=tick:
                 playback_screen(now-start,len(data)/BPS)
@@ -720,6 +816,8 @@ def transcribe(pane,original,chat,data,progress):
 
 def deliver(pane,original,chat,items,progress):
     progress("Rechecking the destination")
+    if panel_state:
+        panel_state.check(force=True)
     with Client() as c:
         checked_chat(c,pane,original,chat)
         progress("Waiting for Codex to accept the message")
@@ -798,12 +896,23 @@ def submit(pane,identity,chat,data,mode="enter"):
 
 
 def main():
+    global panel_state
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+    if sys.argv[1:2]==["--open"]:
+        try:
+            open_panel(*sys.argv[2:])
+        except (subprocess.SubprocessError, OSError, ValueError):
+            with contextlib.suppress(subprocess.SubprocessError,OSError):
+                mux("display-message","Unable to open the recorder. Check the Codex pane size and focus.")
+        return
     before=termios.tcgetattr(0)
     try:
         tty.setcbreak(0)
-        print("\033[?25l\033[2J",end="",flush=True)
-        pane=sys.argv[1]
+        print("\033[?1049h\033[?1000h\033[?1006h\033[?25l\033[2J",end="",flush=True)
+        if sys.argv[1:2]!=["--qubes-voice-panel"]:
+            raise Problem("Reload the updated F8 binding before recording.")
+        pane=sys.argv[2]
+        panel_state=Panel(*sys.argv[2:])
         identity=target(pane)
         show("Opening the voice recorder","Checking the destination. Microphone off.")
         chat=choose(identity[-1])
@@ -813,6 +922,7 @@ def main():
         mode=review(chat,data) if data else None
         if not mode:
             return
+        panel_state.check(force=True)
         if not submit(pane,identity,chat,data,mode):
             return
         del data
@@ -826,8 +936,10 @@ def main():
         if select.select([0],[],[],8)[0]:
             key()
     finally:
-        print("\033[0m\033[?25h",end="",flush=True)
+        print("\033[0m\033[?25h\033[?1006l\033[?1000l\033[?1049l",end="",flush=True)
         termios.tcsetattr(0,termios.TCSAFLUSH,before)
+        if panel_state:
+            panel_state.restore()
 
 
 if __name__=="__main__":
@@ -930,13 +1042,13 @@ with voice.Client() as client:
             not t.get('ephemeral') and not t.get('parentThreadId') and t['status']['type'] in ('idle','active')):
             available+=1
     require(available,'No eligible chat. Check the intended chat and its model.')
-print('Compatible loaded chats:',available,'Check the intended destination on the popup.')
+print('Compatible loaded chats:',available,'Check the intended destination in the panel.')
 ```
 
 ### tests/meter_test.py
 
 ```python
-"""Local meter and popup checks. No audio devices, app-server or network."""
+"""Local meter and recorder panel checks. No audio devices, app-server or network."""
 from array import array
 import math
 from pathlib import Path
@@ -976,7 +1088,7 @@ def check_meter():
 
 def check_menu():
     chat=dict(id='abcdef0123',name='Long chat title '*5)
-    for width,height in [(61,11),(43,9),(35,8),(27,6)]:
+    for width,height in [(153,7),(61,7),(43,7),(35,6),(27,6)]:
         def render(rows):
             assert len(rows)<=height
             lines[:]=[re.sub(r'\033\[[0-9;]*m','',r) for r in rows]
@@ -1135,13 +1247,19 @@ with server() as (where,srv,watch,tid):
  D=Path(where)
  os.chdir(D)
  (D/'codex').symlink_to('/usr/bin/python3')
- (D/'pane.py').write_text("""import os,tty
+ (D/'pane.py').write_text("""import os,tty,re
 tty.setraw(0)
-os.write(1,b'\\033[?2004hready')
+os.write(1,b'\\033[?1049h\\033[?1002h\\033[?1006h\\033[?2004hready')
+position=0
 while True:
  data=os.read(0,65536)
  if not data:break
- with open("pane-input","ab") as f:f.write(data)
+ for code in re.findall(rb'\\x1b\\[<(64|65);[0-9]+;[0-9]+M',data):
+  position+=1 if code==b"64" else -1
+  os.write(1,b"\\033[2;1HChat position "+str(position).encode()+b"\\033[K")
+ rest=re.sub(rb'\\x1b\\[<(64|65);[0-9]+;[0-9]+M',b'',data)
+ if rest:
+  with open("pane-input","ab") as f:f.write(rest)
 """)
  pcm=sample()
  (D/'sample.raw').write_bytes(pcm)
@@ -1193,22 +1311,56 @@ voice.main()
   global buf
   buf=b""
   os.write(master,k)
+ def scroll():
+  panel=command('display','-p','#{pane_id}')
+  assert panel!='%0' and command('display','-pt',panel,'#{pane_in_mode}')=='0'
+  for button,position in ((64,1),(65,0)):
+   key(f"\x1b[<{button};42;8M".encode())
+   read_for(.35)
+   assert f'Chat position {position}' in command('capture-pane','-pt','%0'), text()[-300:]
+   assert command('display','-p','#{pane_id}')==panel
+  # A wheel over the controls must keep the keys responsive.
+  key(b'\x1b[<64;42;27M')
+  read_for(.25)
+  assert command('display','-pt',panel,'#{pane_in_mode}')=='0'
+  assert not srv.requests and not (D/'pane-input').exists()
  try:
   read_for(1.0)
   assert command('display','-p','#{pane_current_command}')=='codex'
+  layout=command('display','-p','#{window_layout}')
   key()
   wait('Stop and review')
+  scroll()
+  print('Native wheel up/down scroll the live chat during recording with keyboard focus in the panel')
   read_for(1.15)
   assert len(srv.requests)==0
   key(b'\x1b')
   read_for(1.15)
   assert len(srv.requests)==0
+  assert command('display','-p','#{window_layout}')==layout
+  assert command('display','-p','#{pane_id}')=='%0'
   print('Esc discards during recording')
+  side=command('split-window','-hdP','-F','#{pane_id}','sleep 120')
+  assert re.fullmatch(r'%\d+',side)
+  command('resize-pane','-Z','-t','%0')
+  fmt='#{window_layout} #{pane_id} #{window_zoomed_flag}'
+  zoomed=command('display','-p',fmt)
+  assert zoomed.endswith(' %0 1')
+  key()
+  wait('Stop and review')
+  scroll()
+  key(b'\x1b')
+  read_for(1.15)
+  assert command('display','-p',fmt)==zoomed
+  command('kill-pane','-t',side)
+  print('A zoomed Codex pane regains its original layout, zoom and focus')
   key()
   wait('Stop and review')
   read_for(1.0)
   key()
   wait('Confirm and send')
+  scroll()
+  print('Scrolling during review preserves the captured audio and controls')
   read_for(1.0)
   assert not srv.requests
   key(b' ')
@@ -1255,6 +1407,23 @@ voice.main()
   assert record.get('text',{}).get('format',{}).get('type')!='json_schema'
   assert not (D/'pane-input').exists() and not command('list-buffers')
   print('D sends audio once directly to the working chat with an in-chat transcript request.')
+  key()
+  wait('Stop and review')
+  assert command('display','-p','#{window_panes}')=='2'
+  command('select-pane','-t','%0')
+  key()
+  read_for(.9)
+  assert command('display','-p','#{window_panes}')=='2'
+  assert command('display','-p','#{pane_id}')!='%0'
+  command('detach-client','-s','test')
+  p.wait(timeout=5)
+  end=time.monotonic()+4
+  while time.monotonic()<end and command('display','-p','#{window_panes}')!='1':
+   time.sleep(.1)
+  assert command('display','-p','#{window_panes}')=='1'
+  assert command('display','-p','#{window_layout}')==layout
+  assert len(srv.requests)==3 and not (D/'pane-input').exists()
+  print('F8 refocuses a single recorder. Detach discards unconfirmed audio and restores the layout.')
  finally:
   command('kill-server')
   p.wait(timeout=3)

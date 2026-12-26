@@ -1,4 +1,4 @@
-"""Local meter and popup checks. No audio devices, app-server or network."""
+"""Local meter and recorder panel checks. No audio devices, app-server or network."""
 from array import array
 import math
 from pathlib import Path
@@ -38,7 +38,7 @@ def check_meter():
 
 def check_menu():
     chat=dict(id='abcdef0123',name='Long chat title '*5)
-    for width,height in [(61,11),(43,9),(35,8),(27,6)]:
+    for width,height in [(153,7),(61,7),(43,7),(35,6),(27,6)]:
         def render(rows):
             assert len(rows)<=height
             lines[:]=[re.sub(r'\033\[[0-9;]*m','',r) for r in rows]

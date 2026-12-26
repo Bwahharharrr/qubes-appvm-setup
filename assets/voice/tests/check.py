@@ -91,4 +91,4 @@ with voice.Client() as client:
             not t.get('ephemeral') and not t.get('parentThreadId') and t['status']['type'] in ('idle','active')):
             available+=1
     require(available,'No eligible chat. Check the intended chat and its model.')
-print('Compatible loaded chats:',available,'Check the intended destination on the popup.')
+print('Compatible loaded chats:',available,'Check the intended destination in the panel.')

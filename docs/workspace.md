@@ -34,7 +34,7 @@ The workspace launcher serialises competing opens. If `main` exists, it attaches
 
 ## Saving and restoring
 
-The saver checks the default tmux server’s `main` session roughly every ten seconds. It writes a snapshot atomically when the layout changes. A timestamp records the last successful check. Use the following before a planned shutdown.
+The saver checks the default tmux server’s `main` session roughly every ten seconds. It writes a snapshot atomically when the layout changes. A timestamp records the last successful check. While a temporary F8 panel is visible, both automatic and manual saves keep the previous snapshot. Finish or discard the recording to resume layout updates. Use the following before a planned shutdown.
 
 ```bash
 "$HOME/.local/bin/qubes-workspace" save

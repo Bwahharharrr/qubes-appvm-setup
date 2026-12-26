@@ -190,6 +190,24 @@ def run_tests(h, display_env=None):
         print("PASS snapshot saved the thread and layout without command text")
         wait(lambda: (state / "watch.ok").exists(), 17)
         assert "Recent good snapshot: True" in run(app, "status")
+        # Verify an upgrade replaces the watcher only, even in an attached session.
+        source = update / "assets/qubes-workspace"
+        source.write_text(source.read_text() + "\n# Synthetic saver upgrade\n")
+        assert "Retired the previous workspace saver" in run(installer, "install")
+        assert set(mux("list-panes", "-s", "-F", "#{pane_in_mode}").splitlines()) == {"0"}
+        assert mux("list-panes", "-s", "-F", fmt) == expected
+        run(installer, "rollback")
+        run(app, "save")
+        saved = snapshot.read_bytes()
+        beat = (state / "watch.ok").stat().st_mtime_ns
+        voice = mux("split-window", "-P", "-F", "#{pane_id}", "-l", "6",
+                    "/bin/sh", "-c", "exec sleep 45", "--qubes-voice-panel")
+        assert "Keeping the previous workspace" in run(app, "save")
+        wait(lambda: (state / "watch.ok").stat().st_mtime_ns > beat, 19)
+        assert snapshot.read_bytes() == saved
+        mux("kill-pane", "-t", voice)
+        assert mux("list-panes", "-s", "-F", fmt) == expected
+        print("PASS a temporary voice panel never replaces the saved layout")
         sock = h / ("tmux-" + str(os.getuid())) / "default"
         beat = (state / "watch.ok").stat().st_mtime_ns
         run("tmux", "-S", str(sock), "kill-server")

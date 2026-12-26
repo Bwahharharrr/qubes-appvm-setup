@@ -4,6 +4,7 @@ import textwrap
 import base64
 import io
 import concurrent.futures
+import fcntl
 import json
 import math
 import os
@@ -42,6 +43,78 @@ RESET = "\033[0m"
 
 class Problem(Exception):
     pass
+
+
+def mux(*args):
+    return subprocess.check_output([TMUX,*args],text=True,timeout=3,stderr=subprocess.DEVNULL).strip()
+
+
+def open_panel(pane,client):
+    """Keep mouse events native to Codex. A tmux popup would freeze that pane."""
+    if not re.fullmatch(r"%\d+",pane) or not client.isdecimal():
+        return
+    with Path(__file__).open("rb") as guard:
+        fcntl.flock(guard,fcntl.LOCK_EX)
+        rows=mux("list-panes","-t",pane,"-F","#{pane_id} #{m:*--qubes-voice-panel*,#{pane_start_command}}")
+        for row in rows.splitlines():
+            pid,recorder=row.split()
+            if recorder=="1":
+                # A click in the transcript may have changed keyboard focus.
+                mux("select-pane","-t",pid)
+                return
+        fmt="#{pane_width} #{pane_height} #{window_zoomed_flag} #{synchronize-panes} #{pane_current_command}"
+        width,height,zoom,sync,command=mux("display-message","-p","-t",pane,fmt).split()
+        if command!="codex":
+            return
+        if sync=="1" or int(height)<12 or int(width)<32:
+            message="Disable synchronized panes before recording." if sync=="1" else "Enlarge the Codex pane for voice."
+            mux("display-message","-t",pane,message)
+            return
+        # Use separate arguments. No user path, chat name or command is evaluated by a shell.
+        options=["-f"] if zoom=="1" else []
+        mux("split-window","-v",*options,"-t",pane,"-l","7" if int(height)>=17 else "6",
+            "-c",str(Path.home()),sys.executable,"-I","-B",str(Path(sys.argv[0]).resolve()),
+            "--qubes-voice-panel",pane,client,zoom)
+
+
+class Panel:
+    """Discard unconfirmed input if its client detaches or hides the recorder."""
+    def __init__(self,pane,client,zoom):
+        self.pane=pane
+        self.client=client
+        self.zoom=zoom=="1"
+        self.own=os.environ["TMUX_PANE"]
+        self.window=mux("display-message","-p","-t",self.own,"#{window_id}")
+        self.next_check=0
+        mux("set-option","-p","-t",self.own,"remain-on-exit","off")
+        self.check()
+
+    def check(self,force=False):
+        if not force and time.monotonic()<self.next_check:
+            return
+        self.next_check=time.monotonic()+.75
+        try:
+            visible=mux("list-clients","-F","#{client_pid} #{window_id} #{window_zoomed_flag}")
+            if f"{self.client} {self.window} 0" not in visible.splitlines():
+                raise KeyboardInterrupt
+            if mux("display-message","-p","-t",self.pane,"#{window_id} #{pane_current_command}")!=self.window+" codex":
+                raise KeyboardInterrupt
+        except subprocess.SubprocessError:
+            raise KeyboardInterrupt from None
+
+    def restore(self):
+        with contextlib.suppress(subprocess.SubprocessError):
+            if mux("display-message","-p","-t",self.own,"#{pane_active}")=="1":
+                mux("select-pane","-t",self.pane)
+                if self.zoom:
+                    # tmux clears zoom when the short-lived panel exits. Wait
+                    # until it has gone and only zoom the original active pane.
+                    mux("run-shell","-bC","-d","0.2","-t",self.pane,
+                        "if-shell -F -t "+self.pane+" '#{&&:#{pane_active},#{==:#{window_zoomed_flag},0}}' "
+                        "'resize-pane -Z -t "+self.pane+"'")
+
+
+panel_state=None
 
 
 def target(pane):
@@ -235,7 +308,7 @@ def meter(db,width):
 
 def recording_screen(chat,elapsed,db,no_signal):
     width,_=size()
-    note="No signal. Check the Qubes microphone." if no_signal else "You can pause. Recording will continue."
+    note="No signal. Check the Qubes microphone." if no_signal else "Scroll over the chat above. Pauses are fine."
     if width<len(note):
         note="No mic signal" if no_signal else "Pauses are fine."
     panel("Recording",stamp(elapsed)+"   Mic on","To  "+label(chat),
@@ -265,6 +338,10 @@ def playback_screen(elapsed,duration):
 
 
 def key():
+    if panel_state:
+        while not select.select([0],[],[],.5)[0]:
+            panel_state.check()
+        panel_state.check()
     k=os.read(0,1)
     if not k or k==b"\x03":
         return "cancel"
@@ -277,6 +354,13 @@ def key():
         if not nxt:
             return "cancel"
         k+=nxt
+        if k==b"\x1b[<":
+            # Consume the entire local mouse report. Scrolling the control
+            # area must never enter copy mode, stop recording or confirm.
+            for _ in range(48):
+                if not select.select([0],[],[],.08)[0] or os.read(0,1) in (b"M",b"m",b""):
+                    break
+            return ""
         if not F8.startswith(k):
             return ""
     if k==F8:
@@ -335,6 +419,8 @@ def record(chat):
         db=METER_FLOOR
         last_tick=last_read=last_signal=start
         while len(data)<LIMIT:
+            if panel_state:
+                panel_state.check()
             now=time.monotonic()
             if now>=tick:
                 # Respond immediately to speech and decay smoothly through pauses.
@@ -373,6 +459,8 @@ def play(data):
         i=0
         start=tick=time.monotonic()
         while proc.poll() is None:
+            if panel_state:
+                panel_state.check()
             now=time.monotonic()
             if now>=tick:
                 playback_screen(now-start,len(data)/BPS)
@@ -535,6 +623,8 @@ def transcribe(pane,original,chat,data,progress):
 
 def deliver(pane,original,chat,items,progress):
     progress("Rechecking the destination")
+    if panel_state:
+        panel_state.check(force=True)
     with Client() as c:
         checked_chat(c,pane,original,chat)
         progress("Waiting for Codex to accept the message")
@@ -613,12 +703,23 @@ def submit(pane,identity,chat,data,mode="enter"):
 
 
 def main():
+    global panel_state
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+    if sys.argv[1:2]==["--open"]:
+        try:
+            open_panel(*sys.argv[2:])
+        except (subprocess.SubprocessError, OSError, ValueError):
+            with contextlib.suppress(subprocess.SubprocessError,OSError):
+                mux("display-message","Unable to open the recorder. Check the Codex pane size and focus.")
+        return
     before=termios.tcgetattr(0)
     try:
         tty.setcbreak(0)
-        print("\033[?25l\033[2J",end="",flush=True)
-        pane=sys.argv[1]
+        print("\033[?1049h\033[?1000h\033[?1006h\033[?25l\033[2J",end="",flush=True)
+        if sys.argv[1:2]!=["--qubes-voice-panel"]:
+            raise Problem("Reload the updated F8 binding before recording.")
+        pane=sys.argv[2]
+        panel_state=Panel(*sys.argv[2:])
         identity=target(pane)
         show("Opening the voice recorder","Checking the destination. Microphone off.")
         chat=choose(identity[-1])
@@ -628,6 +729,7 @@ def main():
         mode=review(chat,data) if data else None
         if not mode:
             return
+        panel_state.check(force=True)
         if not submit(pane,identity,chat,data,mode):
             return
         del data
@@ -641,8 +743,10 @@ def main():
         if select.select([0],[],[],8)[0]:
             key()
     finally:
-        print("\033[0m\033[?25h",end="",flush=True)
+        print("\033[0m\033[?25h\033[?1006l\033[?1000l\033[?1049l",end="",flush=True)
         termios.tcsetattr(0,termios.TCSAFLUSH,before)
+        if panel_state:
+            panel_state.restore()
 
 
 if __name__=="__main__":

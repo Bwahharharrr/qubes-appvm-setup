@@ -55,7 +55,8 @@ An archive has no Git metadata. To update, transfer a fresh archive to a new dir
 
 Every installation reloads the managed fragment on a running tmux server, even when the files already match. Both install and check verify mouse support, F8, the clipboard command, hook 72 and prefix Y. They also flag Codex panes without mouse tracking or the alternate screen. The check command only inspects state. With no server, the first launch applies the settings.
 
-- If the live checks pass, leave tmux and Codex running. The next F8 popup and clipboard action use the installed helpers. Bash and autostart changes apply to new shells and future desktop logins.
+- If the live checks pass, leave tmux and Codex running. The next F8 panel and clipboard action use the installed helpers. Bash and autostart changes apply to new shells and future desktop logins.
+- When the workspace saver changes, the installer saves the layout, verifies the lock holder and replaces just the old saver process. After ten seconds check `~/.local/bin/qubes-workspace status`. If the installer could not verify the old saver, resolve the warning before recording or restart the AppVM at the next safe opportunity. A previous saver could include the temporary recorder pane in a snapshot.
 - If a binding is missing, rerun `./setup install` and check for conflicting overrides. For a pane warning, retry at the normal Codex prompt and inspect session mouse settings and CLI launch flags.
 - When a change genuinely requires a fresh process, save the workspace and verify the snapshot first. Restart only the affected component when safe, resume the intended chat and rerun `./setup check` and `qubes-workspace status`. If doing so would interrupt active work, discard input or end the installing agent's session, report the specific blocker and arrange a safe handoff. The installer never kills live panes or the server automatically.
 
@@ -105,7 +106,7 @@ Run these from the checkout after installation. The tests leave the user's live 
 
 The workspace test normally installs a fresh wheel in a disposable home. To reuse a verified local installation, set `QVM_TEST_LIB="$HOME/.local/opt/codex-dictation/direct/lib"` for the test process.
 
-**User acceptance.** Select harmless text in Codex and paste it into a local editor. Scroll the transcript and a long shell output. Open a second terminal and confirm it sees the same window. Press Fn+F8, record a pause, replay, then discard. After Enter a temporary transcription turn receives audio and the selected chat receives the displayed text. D sends audio directly to that chat. Verify the transcript appears before work begins. To check persistence after a real restart, save work, run `~/.local/bin/qubes-workspace save`, then shut down normally. The next graphical start should reopen the workspace.
+**User acceptance.** Select harmless text in Codex and paste it into a local editor. Scroll the transcript and a long shell output. Open a second terminal and confirm it sees the same window. Press Fn+F8, record a pause and scroll up and down over the chat without clicking. Stop, scroll again, replay, then discard. Check the layout and keyboard focus return to Codex. After Enter a temporary transcription turn receives audio and the selected chat receives the displayed text. D sends audio directly to that chat. Verify the transcript appears before work begins. To check persistence after a real restart, save work, run `~/.local/bin/qubes-workspace save`, then shut down normally. The next graphical start should reopen the workspace.
 
 ## Rollback
 
