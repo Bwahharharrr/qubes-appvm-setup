@@ -33,7 +33,7 @@ voice.main()
   raise RuntimeError('Test requires an unambiguous replacement of the helper path.')
  (D/'test.conf').write_text(conf)
  env=dict(PATH='/usr/bin:/bin',HOME=str(D),TERM='xterm-256color',CODEX_HOME=str(D),LANG='C.UTF-8')
- mux=['/usr/bin/tmux','-S',str(D/'sock'),'-f',str(D/'test.conf')]
+ mux=[voice.TMUX,'-S',str(D/'sock'),'-f',str(D/'test.conf')]
  def command(*argv):
   return subprocess.run(mux+list(argv),env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True).stdout.strip()
  master,slave=pty.openpty()

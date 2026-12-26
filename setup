@@ -253,6 +253,26 @@ def pointer():
     return None
 
 
+def last_installed(path):
+    """Each backup lists only the files changed in that particular install."""
+    key = str(path.relative_to(HOME))
+    folder = pointer()
+    seen = set()
+    while folder and folder not in seen and not folder.is_symlink():
+        seen.add(folder)
+        manifest = folder / "manifest.json"
+        if not manifest.is_file() or manifest.is_symlink():
+            break
+        record = json.loads(manifest.read_text())
+        if key in record["items"]:
+            return record["items"][key]["after"]
+        previous = record.get("previous", "")
+        if not re.fullmatch(r"[0-9-]+", previous):
+            break
+        folder = BACKUPS / previous
+    return None
+
+
 def backup(changes):
     folder = BACKUPS / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     folder.mkdir(parents=True, mode=0o700)
@@ -339,17 +359,13 @@ def install(args):
     files = plan(settings)
     changes = {}
     conflicts = []
-    before = {}
-    if pointer():
-        before = json.loads((pointer() / "manifest.json").read_text())["items"]
     for path, (content, mode) in files.items():
         if path.is_symlink() or not path.resolve().is_relative_to(HOME.resolve()):
             raise SystemExit("Review linked file before installation: " + str(path))
         if path.is_file() and read(path) == content and (path.stat().st_mode & 0o777) == mode:
             continue
         if path.exists() and path not in (tmux_config(), HOME / ".bashrc"):
-            key = str(path.relative_to(HOME))
-            if signature(path) != before.get(key, {}).get("after"):
+            if not path.is_file() or signature(path) != last_installed(path):
                 conflicts.append(path)
         changes[path] = (content, mode)
     original = read(tmux_config())

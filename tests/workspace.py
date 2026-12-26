@@ -65,6 +65,9 @@ def run_tests(h, display_env=None):
 
     exe = h / ".local/bin"
     exe.mkdir(parents=True)
+    # Exercise the Qubes layout with a user-local tmux, including on hosts
+    # without /usr/bin/tmux. The isolated test PATH starts at this directory.
+    (exe / "tmux").symlink_to(shutil.which("tmux"))
     # Use a Python interpreter alias so both /proc/comm and argv[0] are codex.
     (h / "stub").mkdir()
     (h / "stub/codex").symlink_to("/usr/bin/python3")
@@ -98,6 +101,30 @@ def run_tests(h, display_env=None):
     assert not (h / "new").exists()
     run(setup, "check")
     print("PASS clean install, repeat install, shell guard and check")
+
+    # An unrelated update can be newer than the last recorder install.
+    # Test an upgrade on a private copy of the assets, never the checkout.
+    update = h / "update"
+    shutil.copytree(ROOT / "assets", update / "assets")
+    installer = shutil.copy2(setup, update / "setup")
+    source = update / "assets/voice/voice.py"
+    source.write_text(source.read_text() + "\n# Synthetic recorder upgrade\n")
+    recorder = h / ".local/opt/codex-dictation/direct/voice.py"
+    original_recorder = recorder.read_bytes()
+    run(setup, "install", "--start-dir", h)
+    assert "Review before replacement" not in run(installer, "install", "--dry-run")
+    run(installer, "install")
+    assert b"Synthetic recorder upgrade" in recorder.read_bytes()
+    # Even a match to an older version must be flagged after a local edit.
+    upgraded = recorder.read_bytes()
+    recorder.write_bytes(original_recorder)
+    assert "Review before replacement" in run(installer, "install", "--dry-run")
+    recorder.write_bytes(upgraded)
+    run(installer, "rollback")
+    run(setup, "rollback")
+    assert recorder.read_bytes() == original_recorder
+    run(setup, "check")
+    print("PASS voice upgrade after a partial install, local edit detection and rollback")
     clients = []
 
     def launch(*args):

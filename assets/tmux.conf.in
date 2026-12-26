@@ -14,7 +14,7 @@ set-hook -g after-load-buffer[72] {
 # Prefix then Shift+Y recovers the most recent text after a stray blank drag.
 bind-key Y run-shell -b '__HOME__/.local/libexec/tmux-x11-copy --recover'
 
-# F8 records locally. Only Enter on the review screen submits audio to Codex.
+# F8 records locally. At review, Enter transcribes before sending text. D sends audio directly.
 source-file __HOME__/.local/opt/codex-dictation/direct/tmux.conf
 
 # Track the grid of each XFCE client. Leave existing hooks in other slots intact.

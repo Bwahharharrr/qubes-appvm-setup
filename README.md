@@ -25,12 +25,12 @@ To start in a particular project on first launch, add `--start-dir "$HOME/path/t
 
 | Action | Control |
 | --- | --- |
-| Pause and think while recording | F8 or Fn+F8 inside Codex. Silence keeps recording. |
-| Stop recording for review | Enter or F8 |
-| Review the recording | Space to play or return, Esc to discard, separate Enter to send |
+| Start recording | F8 or Fn+F8 inside Codex. Pauses are fine. The recorder stops for review after one hour. |
+| Stop and review locally | Press Enter or F8, then release the key. Nothing has been sent yet. |
+| Replay or discard | Space to play or return, Esc to discard |
+| Send audio immediately | At review press D. Codex receives the audio and a request to show the transcript first in its reply. |
+| Send the transcript as your message | At review press Enter. Esc during the 1.5-second preview cancels delivery to the working chat. |
 | Remember text size | Use Ctrl+Plus, Ctrl+Minus or Ctrl+0 in an attached XFCE Terminal. The next AppVM login restores the last zoom level. |
-| See what Codex heard | At review press Enter for a saved text message. Esc during the brief preview cancels delivery. |
-| Send audio immediately | At review press D. The same message asks Codex to include a transcript in its reply. |
 | Scroll | Two fingers. Codex handles its own transcript. A shell scrolls through tmux history. |
 | Copy within the qube | Drag over a reply and release. Codex shows the character count on supported builds. |
 | Paste | Ctrl+Shift+V in XFCE Terminal, Ctrl+V in a graphical editor, middle-click for PRIMARY |
@@ -54,12 +54,16 @@ Prefix examples assume tmux's standard Ctrl+B. Custom prefix settings survive in
 
 ## Maintenance
 
+Pulling changes updates the checkout. Run the installer to apply them to the F8 helper in the AppVM. Review the dry run for conflicts before installing. Keep a signed-in, audio-capable Codex chat open in tmux for the last test.
+
 ```bash
 cd "$HOME/qubes-vm-setup"
 git pull --ff-only
+./setup doctor
 ./setup install --dry-run
 ./setup install
 ./setup check
+./tests/voice.py
 ```
 
 The installer reloads live tmux settings and reports whether the bindings took effect. See [live activation and restarts](docs/installation.md#live-activation-and-restarts) for remaining warnings.

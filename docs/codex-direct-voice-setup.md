@@ -2,6 +2,8 @@
 
 **Use this guide for the current F8 workflow.** It contains the recorder, the tmux binding and all verification scripts. The older `codex-dictation-setup.md` describes a different workflow using local speech recognition.
 
+**Already using the Qubes setup repo?** Follow the maintenance steps in its README. Run `git pull --ff-only`, `./setup doctor` and `./setup install --dry-run`. Review any conflicts before running `./setup install`, `./setup check` and `./tests/voice.py` in that order. This updates the installed recorder and checks both modes. Skip the standalone extraction and activation steps below.
+
 ## Transfer to another qube
 
 From the source AppVM run `qvm-copy /home/user/codex-direct-voice-setup.md` and select the destination qube. For a voice-only installation, transfer this Markdown file. No credentials, model caches, transcripts or recordings are needed. Use the target qube’s own Codex sign-in.
@@ -35,11 +37,11 @@ Use a Codex version that supports audio, structured output and isolated dynamic 
 
 7. **D** · One native audio message goes directly to the selected chat. It asks for a transcript before the task. The model can skip or mishear that request. The full audio can remain in the conversation. Choose Enter whenever a durable transcript is essential. The helper never sends both versions of a recording, opens another window or tries to append a second prompt.
 
-Until confirmation the recorder holds microphone data in memory. It uploads nothing on cancellation at the recording or review screen. Confirmed audio is processed remotely under the current Codex account. In Enter mode the temporary thread is separate from the saved working conversation. This makes no guarantee about server retention. The working chat can retain the transcript. No helper writes audio or transcripts to files or clipboard. Recordings up to 90 seconds use WAV. Longer recordings use Opus in ordered clips of up to 15 minutes. The recorder assembles all the text before preview and delivery.
+Until confirmation the recorder holds microphone data in memory. It uploads nothing on cancellation at the recording or review screen. Confirmed audio is processed remotely under the current Codex account. In Enter mode the temporary thread is separate from the saved working conversation. This makes no guarantee about server retention. The working chat can retain the transcript. No helper writes audio or transcripts to files or clipboard. Recordings up to 90 seconds use WAV. Longer recordings use Opus in ordered clips of up to 15 minutes. Enter assembles the text before preview and delivery. D sends all the audio clips together in one message.
 
 ## Verified on the source AppVM
 
-On 26 December 2026 an isolated OpenAI turn correctly transcribed a synthetic English sentence. The local loopback test verified that the first request had no tools, the popup rendered the result and only then did the destination receive the text. The test also covered playback, cancellation, accidental double Enter and a changed pane. Test recognition with a live microphone on each new VM.
+On 26 December 2026 live microphone tests in the source AppVM confirmed both paths. D produced a transcript at the start of the assistant reply. Enter produced a user message headed **Voice transcript**. The local loopback test also covered tool isolation, preview before text delivery, a single direct audio submission, playback, cancellation, accidental double Enter and a changed pane. Test recognition with a live microphone on each new VM.
 
 ## Receiving agent setup
 
@@ -1160,7 +1162,7 @@ voice.main()
   raise RuntimeError('Test requires an unambiguous replacement of the helper path.')
  (D/'test.conf').write_text(conf)
  env=dict(PATH='/usr/bin:/bin',HOME=str(D),TERM='xterm-256color',CODEX_HOME=str(D),LANG='C.UTF-8')
- mux=['/usr/bin/tmux','-S',str(D/'sock'),'-f',str(D/'test.conf')]
+ mux=[voice.TMUX,'-S',str(D/'sock'),'-f',str(D/'test.conf')]
  def command(*argv):
   return subprocess.run(mux+list(argv),env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True).stdout.strip()
  master,slave=pty.openpty()
