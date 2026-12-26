@@ -53,7 +53,16 @@ An archive has no Git metadata. To update, transfer a fresh archive to a new dir
 
 ### Migrating an existing tmux workspace
 
-Before installation, check `tmux list-sessions`, `tmux show-hooks -g after-load-buffer` and the desktop entries in `~/.config/autostart`. Back up any retired launcher outside the autostart directory. Keep unrelated hooks. An older unindexed `after-load-buffer` hook can still run alongside slot 72, even after `--replace`. If it copies ordinary buffers, remove that specific hook from the configuration and unset its verified live index. Review old F8 bindings and move any shortcut you want to keep to an unused key.
+Before installation, check `tmux list-sessions`, `tmux show-hooks -g after-load-buffer` and the desktop entries in `~/.config/autostart`. Back up any retired launcher outside the autostart directory. Keep unrelated hooks. An older unindexed `after-load-buffer` hook can still run alongside slot 72, even after `--replace`. If it copies ordinary buffers, remove that specific hook from the configuration and unset its verified live index. Review existing F8 bindings before installing the voice recorder.
+
+#### Retiring local Whisper dictation
+
+Remove previous Whisper or Faster Whisper dictation integrations during migration. Do not reassign them to F9 or another key. The installer leaves custom files in place, so this cleanup is a separate migration step.
+
+1. Inspect the active tmux configuration and `tmux list-keys -T root` for old dictation bindings, including F8 and F9. Identify the helper and its environment. Let any active recording finish.
+2. Delete only the old dictation bindings from the configuration. Unbind each confirmed legacy shortcut in the running server, for example `tmux unbind-key -T root F9` if F9 launches Whisper. Preserve unrelated shortcuts.
+3. Remove the old helper (for example `~/.local/bin/codex-dictate`) and its dedicated virtual environment and models (for example `~/.local/share/dictation`). Verify ownership and usage first. Keep shared models, other applications' dependencies and the managed F8 recorder under `~/.local/opt/codex-dictation/direct`.
+4. After installation, run `./setup check` and inspect the live bindings again. Confirm F8 launches `direct/voice.py` and no key launches the retired helper.
 
 The saver tracks only `main`. If the intended session has another name and no `main` exists, you can adopt it without closing panes. Check whether old launchers or scripts depend on the old name first. Replace OLD with the session name.
 

@@ -15,6 +15,8 @@ cd "$HOME/qubes-vm-setup"
 
 `--install-codex` uses the [official Codex installer](https://developers.openai.com/codex/cli/) only if the CLI is missing. Omit the flag for an existing install. The recorder installs a pinned Python dependency under the user's home. The installer runs no system package manager. See [prerequisites](docs/installation.md) if a check fails. To inspect before applying, run `./setup doctor` and `./setup install --dry-run`.
 
+If the VM already uses local Whisper dictation, [remove the old integration](docs/installation.md#retiring-local-whisper-dictation) before installing. Keep F8 for the voice recorder and leave F9 free of dictation.
+
 To start in a particular project on first launch, add `--start-dir "$HOME/path/to/project"` to the install command. The directory must exist. The default is home. For a clean VM with no GitHub access, [transfer the working tree](docs/installation.md#copy-without-github-access) instead of copying an SSH key.
 
 **Start now** by opening XFCE Terminal or running `"$HOME/.local/bin/qubes-workspace"` in an interactive shell outside tmux. Sign in to Codex in the target qube and review its workspace trust prompt. Use the Qubes device menu to allow the microphone when wanted. On future graphical starts, the desktop entry launches a terminal automatically. Installation inside a running `main` preserves the current windows and starts the saver.
