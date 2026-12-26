@@ -1,0 +1,523 @@
+"""One native Codex audio message per confirmed recording. No transcription."""
+import base64
+import io
+import concurrent.futures
+import json
+import math
+import os
+from pathlib import Path
+import re
+import resource
+import select
+import subprocess
+import sys
+import termios
+import time
+import tty
+import unicodedata
+import uuid
+import wave
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from websockets.sync.client import unix_connect
+
+TMUX = "/usr/bin/tmux"
+SOCKET = Path(os.environ.get("CODEX_HOME") or Path.home()/".codex")/"app-server-control/app-server-control.sock"
+CAPTURE = ["/usr/bin/parec", "--device=qubes-source", "--raw", "--rate=16000",
+           "--format=s16le", "--channels=1", "--latency-msec=70",
+           "--client-name=Codex voice note", "--stream-name=Manual voice message"]
+PLAY = ["/usr/bin/pacat","--playback","--raw","--rate=16000","--format=s16le",
+        "--channels=1","--latency-msec=100","--client-name=Local voice replay"]
+RATE = 16000
+BPS = RATE*2
+LIMIT = 3600*BPS
+F8 = b"\x1b[19~"
+METER_INTERVAL = .08
+METER_FLOOR = -54.0
+RESET = "\033[0m"
+
+
+class Problem(Exception):
+    pass
+
+
+def target(pane):
+    if not re.fullmatch(r"%\d+",pane):
+        raise Problem("No Codex pane. Nothing sent.")
+    view = subprocess.check_output([TMUX,"display-message","-p","-t",pane,
+        "#{pane_current_command}|#{pane_tty}|#{pane_in_mode}|#{pane_id}"],timeout=3,text=True).strip()
+    program, device, mode, actual = view.split("|")
+    if program!="codex" or actual!=pane or mode!="0" or not re.fullmatch(r"/dev/pts/\d+", device):
+        raise Problem("The original pane is no longer in Codex.")
+    group = subprocess.check_output(["/usr/bin/ps","-t",device,"-o","tpgid="],
+                                   text=True,timeout=3).split()[0]
+    proc = Path("/proc",group)
+    if not group.isdigit() or (proc/"comm").read_text().strip()!="codex":
+        raise Problem("Codex is no longer in the foreground.")
+    argv = (proc/"cmdline").read_bytes().split(b"\0")
+    hint = next((arg.decode() for arg in argv if re.fullmatch(rb"[0-9a-f-]{36}",arg)),None)
+    return view,group,(proc/"stat").read_text().split()[21],hint
+
+
+class Client:
+    def __enter__(self):
+        self.ws = unix_connect(str(SOCKET),open_timeout=4,close_timeout=1,
+                               max_size=32*1024*1024,compression=None)
+        self.serial = 0
+        try:
+            self.call("initialize",{"clientInfo":{"name":"voice_note","version":"1.0.0"},
+                                    "capabilities":{"experimentalApi":True}})
+            self.ws.send('{"method":"initialized"}')
+        except BaseException:
+            self.ws.close()
+            raise
+        return self
+
+    def __exit__(self,*args):
+        self.ws.close()
+
+    def call(self,method,params):
+        self.serial+=1
+        request=json.dumps(dict(id=self.serial,method=method,params=params),separators=(",",":"))
+        self.ws.send(request)
+        deadline=time.monotonic()+(30 if method=="turn/start" else 6)
+        while True:
+            msg=json.loads(self.ws.recv(timeout=max(.01,deadline-time.monotonic())))
+            if msg.get("id")!=self.serial or "method" in msg:
+                continue
+            if "error" in msg:
+                raise Problem(f"Codex declined {method} (error {msg['error'].get('code')}).")
+            return msg["result"]
+
+    def items(self,method):
+        cursor=None
+        while True:
+            params={"limit":100}
+            if cursor:
+                params["cursor"]=cursor
+            page=self.call(method,params)
+            yield from page["data"]
+            cursor=page.get("nextCursor")
+            if not cursor:
+                return
+
+    def read(self,tid):
+        return self.call("thread/read",dict(threadId=tid,includeTurns=False))["thread"]
+
+    def confirm(self,tid):
+        if tid not in self.items("thread/loaded/list"):
+            raise Problem("Chat closed. Nothing was sent.")
+        t=self.read(tid)
+        if not t.get("canAcceptDirectInput") or t["status"]["type"] not in ("active","idle"):
+            raise Problem("This chat cannot receive a message right now.")
+        if not any(t["model"]==m["id"] and "audio" in m.get("inputModalities",[])
+                   for m in self.items("model/list")):
+            raise Problem("This chat's model cannot receive audio.")
+        return t
+
+
+def stamp(seconds):
+    return f"{int(seconds)//60:02d}:{int(seconds)%60:02d}"
+
+
+def line(text):
+    return " ".join("".join(c for c in str(text) if c.isprintable()).split())
+
+
+def label(thread):
+    name=line(thread.get("name") or Path(thread["cwd"]).name or "Codex")
+    return f"{name[:43]}   [{thread['id'][:8]}]"
+
+
+def fit(text,width):
+    """Bound each row to the display width, even with a wide chat name."""
+    result=[]
+    for ch in text:
+        if not unicodedata.combining(ch):
+            width -= 2 if unicodedata.east_asian_width(ch) in ("F","W") else 1
+        if width<0:
+            break
+        result.append(ch)
+    return "".join(result)
+
+
+def size():
+    cols,rows=os.get_terminal_size(1)
+    return max(1,cols-5),rows
+
+
+def paint(rows):
+    # Absolute positions avoid scrolling the terminal as the meter moves.
+    _,height=size()
+    offset=max(0,(height-len(rows))//2)
+    out=[]
+    for i in range(height):
+        row=rows[i-offset] if offset<=i<offset+len(rows) else ""
+        out.append(f"\033[{i+1};1H  {row}{RESET}\033[K")
+    print("".join(out),end="",flush=True)
+
+
+def show(title,detail="",info="",keys="",color=36):
+    width,height=size()
+    rows=[f"\033[1;{color}m{fit(line(title),width)}{RESET}",fit(line(detail),width),
+          fit(line(info),width),fit(line(keys),width)]
+    if height>=8:
+        rows.insert(1,"")
+        rows.insert(-1,"")
+    paint(rows)
+
+
+def choice(key_name,action,color,width,key_width):
+    # Each choice has its own labelled key even when colors are disabled.
+    keycap="["+key_name.center(key_width)+"]"
+    gap="   "
+    if width<len(keycap)+len(action)+3:
+        keycap=f"[{key_name}]"
+        gap=" "
+    if len(keycap)+len(gap)>=width:
+        return fit(keycap,width)
+    return (f"\033[38;5;16;48;5;{color}m{keycap}{RESET}{gap}"
+            f"\033[1m{fit(action,width-len(keycap)-len(gap))}{RESET}")
+
+
+def panel(title,state,detail,actions,bar="",note=""):
+    width,height=size()
+    heading=fit(title,width)
+    if len(heading)+len(state)+2<=width:
+        heading+=state.rjust(width-len(heading))
+    rows=[f"\033[1m{heading}{RESET}"]
+    if detail and height>=len(actions)+3:
+        rows.append(fit(detail,width))
+    if height>=9:
+        rows.append(f"\033[2m{'─'*width}{RESET}")
+    if bar and height>=6:
+        rows.append(bar)
+    if note and len(rows)+1+len(actions)<=height:
+        rows.append(fit(note,width))
+    key_width=max(9,max(len(key)+2 for key,_,_ in actions))
+    separate=len(rows)+2*len(actions)<=height
+    for key_name,action,color in actions:
+        if separate:
+            rows.append("")
+        rows.append(choice(key_name,action,color,width,key_width))
+    paint(rows)
+
+
+def signal_db(pcm):
+    """RMS in dBFS over the most recent 100 ms of mono 16-bit PCM."""
+    end=len(pcm)&~1
+    if not end:
+        return METER_FLOOR
+    samples=memoryview(pcm)[max(0,end-BPS//10):end].cast("h")
+    power=sum(v*v for v in samples)/len(samples)
+    return max(METER_FLOOR,10*math.log10(power/(32768**2))) if power else METER_FLOOR
+
+
+def meter_count(db,cells):
+    return max(0,min(cells,round(cells*(db-METER_FLOOR)/-METER_FLOOR)))
+
+
+def meter(db,width):
+    cells=max(1,min(44,width-16))
+    count=meter_count(db,cells)
+    normal=min(count,meter_count(-12,cells))
+    high=min(count,meter_count(-5,cells))
+    value=f"{db:.0f} dBFS" if db>METER_FLOOR else "quiet"
+    if width<19:
+        return fit(f"Mic  {value}",width)
+    return ("Mic  "+"\033[32m"+"█"*normal+"\033[33m"+"█"*(high-normal)
+            +"\033[31m"+"█"*(count-high)+RESET+"\033[2m"+"░"*(cells-count)
+            +RESET+f"  {value:>8}")
+
+
+def recording_screen(chat,elapsed,db,no_signal):
+    width,_=size()
+    note="No signal. Check the Qubes microphone." if no_signal else "You can pause. Recording will continue."
+    if width<len(note):
+        note="No mic signal" if no_signal else "Pauses are fine."
+    panel("Recording",stamp(elapsed)+"   Mic on","To  "+label(chat),
+          [("Enter / F8" if width>=32 else "Enter","Stop and review",117),
+           ("Esc","Cancel and discard",217)],meter(db,width),note)
+
+
+def review_screen(chat,seconds):
+    width,_=size()
+    panel("Review voice message" if width>=37 else "Review",stamp(seconds)+"   Mic off","To  "+label(chat),
+          [("Space","Listen back",117),("Esc","Cancel and discard",217),
+           ("Enter","Confirm and send to this chat" if width>=43 else "Confirm and send",121)],
+          note="Nothing sent yet. Press a key below." if width>=36 else "Nothing sent yet.")
+
+
+def playback_screen(elapsed,duration):
+    width,_=size()
+    total=min(54,width)
+    filled=min(total,int(total*elapsed/max(duration,.01)))
+    bar="\033[36m"+"█"*filled+RESET+"\033[2m"+"░"*(total-filled)+RESET
+    panel("Listening back" if width>=29 else "Replay",stamp(min(elapsed,duration))+" / "+stamp(duration),
+          "Mic off. Nothing sent.",
+          [("Space","Stop and return to review" if width>=39 else "Back to review",117),
+           ("Esc","Cancel and discard",217)],bar)
+
+
+
+def key():
+    k=os.read(0,1)
+    if not k or k==b"\x03":
+        return "cancel"
+    if k in (b"\r",b"\n"):
+        return "enter"
+    if k!=b"\x1b":
+        return k.decode("ascii",errors="ignore").lower()
+    while len(k)<len(F8) and select.select([0],[],[],.08)[0]:
+        nxt=os.read(0,1)
+        if not nxt:
+            return "cancel"
+        k+=nxt
+        if not F8.startswith(k):
+            return ""
+    if k==F8:
+        return "f8"
+    return "cancel" if k==b"\x1b" else ""
+
+
+def choose(hint):
+    with Client() as c:
+        ids=list(c.items("thread/loaded/list"))
+        if not ids:
+            raise Problem("Open a Codex chat before recording.")
+        if len(ids)==1:
+            return c.confirm(ids[0])
+        chats=[]
+        for tid in ids:
+            t=c.read(tid)
+            if t.get("canAcceptDirectInput") and not t.get("parentThreadId") and not t.get("ephemeral"):
+                chats.append(t)
+    if not chats:
+        raise Problem("No open chat can receive your voice message.")
+    index=next((i for i,t in enumerate(chats) if t["id"]==hint),0)
+    if len(chats)>1:
+        while True:
+            show(f"Choose the destination   {index+1} of {len(chats)}",label(chats[index]),
+                 "Microphone off","N Next    P Previous    Enter Choose    Esc Cancel")
+            k=key()
+            if k=="cancel":
+                return None
+            if k=="enter":
+                break
+            if k in ("n","p"):
+                index=(index+(1 if k=="n" else -1))%len(chats)
+    with Client() as c:
+        return c.confirm(chats[index]["id"])
+
+
+def stop(proc):
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=.6)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2)
+    for pipe in (proc.stdin,proc.stdout):
+        if pipe is not None:
+            pipe.close()
+
+
+def record(chat):
+    data=bytearray()
+    proc=subprocess.Popen(CAPTURE,stdout=subprocess.PIPE,stdin=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL,bufsize=0)
+    try:
+        start=time.monotonic()
+        tick=start
+        db=METER_FLOOR
+        last_tick=last_read=last_signal=start
+        while len(data)<LIMIT:
+            now=time.monotonic()
+            if now>=tick:
+                # Respond immediately to speech and decay smoothly through pauses.
+                current=signal_db(data) if now-last_read<.16 else METER_FLOOR
+                db=max(current,db-75*(now-last_tick))
+                recording_screen(chat,now-start,db,now-last_signal>4)
+                last_tick=now
+                tick=now+METER_INTERVAL
+            ready=select.select([0,proc.stdout],[],[],max(0,tick-time.monotonic()))[0]
+            if proc.stdout in ready:
+                block=os.read(proc.stdout.fileno(),min(16384,LIMIT-len(data)))
+                if not block:
+                    raise Problem("Microphone unavailable. Check the qube microphone.")
+                data.extend(block)
+                last_read=time.monotonic()
+                if any(block):
+                    last_signal=last_read
+            if 0 in ready:
+                k=key()
+                if k=="cancel":
+                    return None
+                if k in ("enter","f8"):
+                    break
+        if len(data)<BPS//4 or not any(data):
+            raise Problem("No microphone signal. Nothing sent.")
+        return data
+    finally:
+        stop(proc)
+
+
+def play(data):
+    proc=subprocess.Popen(PLAY,stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL,bufsize=0)
+    try:
+        os.set_blocking(proc.stdin.fileno(),False)
+        i=0
+        start=tick=time.monotonic()
+        while proc.poll() is None:
+            now=time.monotonic()
+            if now>=tick:
+                playback_screen(now-start,len(data)/BPS)
+                tick=now+.2
+            rd,wr,_=select.select([0],[proc.stdin] if i<len(data) else [],[],.10)
+            if rd:
+                k=key()
+                if k=="cancel":
+                    return False
+                if k in (" ","r"):
+                    return True
+            if wr:
+                try:
+                    i+=os.write(proc.stdin.fileno(),memoryview(data)[i:i+16384])
+                except BlockingIOError:
+                    continue
+                except BrokenPipeError:
+                    break
+                if i==len(data):
+                    proc.stdin.close()
+        if proc.wait(timeout=1):
+            show("Replay unavailable", "Recording retained for review. Nothing sent.")
+            time.sleep(1)
+        return True
+    finally:
+        stop(proc)
+
+
+def review(chat,data):
+    while True:
+        review_screen(chat,len(data)/BPS)
+        # A held Enter or an old key from recording must not confirm a send.
+        termios.tcflush(0,termios.TCIFLUSH)
+        while select.select([0],[],[],.35)[0]:
+            k=key()
+            if k=="cancel":
+                return False
+            if k in (" ","r"):
+                break
+        else:
+            k=key()
+        if k=="cancel":
+            return False
+        if k=="enter":
+            return True
+        if k in (" ","r") and not play(data):
+            return False
+
+
+def encode(pcm,compressed):
+    if not compressed:
+        buf=io.BytesIO()
+        with wave.open(buf,"wb") as w:
+            w.setparams((1,2,RATE,0,"NONE","NONE"))
+            w.writeframes(pcm)
+        kind,content="wav",buf.getvalue()
+    else:
+        # Keep even a very long message inside the local transport frame size.
+        kind="ogg"
+        content=subprocess.run(["/usr/bin/ffmpeg","-nostdin","-v","error","-f","s16le",
+                                "-ar",str(RATE),"-ac","1","-i","pipe:0","-c:a","libopus",
+                                "-application","voip","-b:a","24k","-vbr","off",
+                                "-f","ogg","pipe:1"],input=pcm,stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL,timeout=150,check=True).stdout
+        if not content.startswith(b"OggS"):
+            raise Problem("Audio conversion failed. Nothing sent.")
+    return {"type":"audio","url":"data:audio/"+kind+";base64,"+base64.b64encode(content).decode("ascii")}
+
+
+def inputs(data):
+    # Use a short label because the current TUI doesn't render an audio player.
+    msg=[{"type":"text","text":"Voice message ("+stamp(len(data)/BPS)+")","text_elements":[]}]
+    step=15*60*BPS
+    for pos in range(0,len(data),step):
+        msg.append(encode(memoryview(data)[pos:pos+step],len(data)>90*BPS))
+    return msg
+
+
+def send(pane,original,chat,data,progress=None):
+    progress = progress or (lambda *_: None)
+    progress("Preparing audio")
+    message=inputs(data)
+    progress("Checking the destination")
+    with Client() as c:
+        check=c.confirm(chat["id"])
+        if target(pane)!=original or check["id"]!=chat["id"] or check["cwd"]!=chat["cwd"]:
+            raise Problem("The target changed. Nothing sent.")
+        progress("Waiting for Codex to accept the message")
+        try:
+            reply=c.call("turn/start", {"threadId":chat["id"],"input":message,
+                         "clientUserMessageId":str(uuid.uuid4())})
+            if not reply.get("turn",{}).get("id"):
+                raise ValueError()
+        except Problem:
+            raise
+        except BaseException:
+            raise Problem("Receipt uncertain. Check the chat before retrying.") from None
+
+
+def submit(pane,identity,chat,data):
+    started=time.monotonic()
+    status=["Preparing audio"]
+    def progress(stage):
+        status[0]=stage
+    # Only start this call after an explicit Enter on the review screen.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        pending=pool.submit(send,pane,identity,chat,data,progress)
+        while not pending.done():
+            elapsed=time.monotonic()-started
+            spin="|/-\\"[int(elapsed*6)%4]
+            show(f"{spin}  Sending voice message   {stamp(elapsed)} elapsed", label(chat),
+                 status[0],"Microphone off. No need to press Enter again.")
+            concurrent.futures.wait([pending],timeout=0.16)
+        pending.result()
+
+
+def main():
+    resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+    before=termios.tcgetattr(0)
+    try:
+        tty.setcbreak(0)
+        print("\033[?25l\033[2J",end="",flush=True)
+        pane=sys.argv[1]
+        identity=target(pane)
+        show("Opening the voice recorder","Checking the destination. Microphone off.")
+        chat=choose(identity[-1])
+        if chat is None:
+            return
+        data=record(chat)
+        if data is None or not review(chat,data):
+            return
+        submit(pane,identity,chat,data)
+        del data
+        show("Codex received your voice message",label(chat),color=32)
+        time.sleep(.6)
+    except KeyboardInterrupt:
+        return
+    except Exception as exc:
+        msg=str(exc) if isinstance(exc,Problem) else "Check the Codex connection ("+type(exc).__name__+")."
+        show("Voice message",msg,"No automatic retry.","Esc   Close",33)
+        if select.select([0],[],[],8)[0]:
+            key()
+    finally:
+        print("\033[0m\033[?25h",end="",flush=True)
+        termios.tcsetattr(0,termios.TCSAFLUSH,before)
+
+
+if __name__=="__main__":
+    main()

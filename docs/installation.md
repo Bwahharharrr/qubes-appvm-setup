@@ -1,0 +1,79 @@
+# Installation and verification
+
+## Target
+
+The reference environment is a persistent Fedora 41 Qubes AppVM on X11 with XFCE Terminal, Bash, tmux 3.5a, Python 3.13, PulseAudio-compatible Qubes devices and Codex CLI 0.180.0. Other versions need their own checks. Use the real XFCE desktop session. The tools expect Linux `/proc` and the standard Qubes home layout. Neither a dom0 service nor a global clipboard synchroniser is installed.
+
+### Prerequisites
+
+Run `./setup doctor` in the AppVM. For missing system software, use the package manager in the corresponding trusted TemplateVM per the [Qubes software installation guide](https://www.qubes-os.org/doc/how-to-install-software/). Shut down that template and restart the AppVM when it is safe to do so. A StandaloneVM can install its own packages. Do not run the user setup as root.
+
+Typical Fedora packages for the reference environment are below. Skip packages already provided, especially when an equivalent FFmpeg build with libopus is installed.
+
+```bash
+sudo dnf install git openssh-clients curl bash tmux xfce4-terminal procps-ng \
+  python3 python3-pip python3-gobject gtk3 pulseaudio-utils ffmpeg-free
+```
+
+For Debian, package names generally include `git openssh-client curl bash tmux xfce4-terminal procps python3 python3-pip python3-gi gir1.2-gtk-3.0 pulseaudio-utils ffmpeg`. Use Python 3.10 or newer. For the optional tests use `espeak-ng`, `zstd` for compressed responses, `desktop-file-utils`, `xauth`, `xdpyinfo` and either Xvfb or Xephyr. Fedora provides the latter tools through `xorg-x11-xauth`, `xdpyinfo` or the corresponding X11 utilities, and `xorg-x11-server-Xvfb` or `xorg-x11-server-Xephyr`.
+
+The CLI and tmux may live at `~/.local/bin` or `/usr/bin`. Native Codex must report `codex` as its foreground command. A wrapper which stays in front can break the recorder and session identification. The CLI installation flag downloads the official shell installer over HTTPS, runs it in this AppVM and skips an existing executable. To review the installer first, install Codex separately following the [official CLI setup](https://developers.openai.com/codex/cli/). Run `codex login` in the target qube or use the first-launch sign-in. This profile does not configure an API key.
+
+### Copy without GitHub access
+
+From a trusted checkout on the original VM, export only committed files. Select the destination in the Qubes file-copy dialog.
+
+```bash
+git -C "$HOME/qubes-vm-setup" archive --format=tar.gz --prefix=qubes-vm-setup/ \
+  -o "$HOME/qubes-vm-setup.tar.gz" HEAD
+qvm-copy "$HOME/qubes-vm-setup.tar.gz"
+```
+
+In the receiving AppVM, replace SOURCE-QUBE with the sending qube’s name. Check the contents and extract only into a fresh directory.
+
+```bash
+archive="$HOME/QubesIncoming/SOURCE-QUBE/qubes-vm-setup.tar.gz"
+tar -tzf "$archive"
+test ! -e "$HOME/qubes-vm-setup" && tar -xzf "$archive" -C "$HOME"
+cd "$HOME/qubes-vm-setup"
+./setup install --install-codex
+./setup check
+```
+
+An archive has no Git metadata. To update, transfer a fresh archive to a new directory or use an authorised Git clone. The install still needs local packages and access to the dependency wheel unless a trusted local pip source or the installed voice library is available.
+
+## Installation behaviour
+
+- `./setup doctor` checks executables, GTK, the X11 display variable, PulseAudio input names and FFmpeg’s libopus encoder. `./setup install --dry-run` shows intended managed file changes without writing them. `./setup install --mic NAME` changes the input. Use `pactl list short sources` to inspect candidates. Select the real Qubes input and grant access in the Qubes device menu.
+- `./setup install` writes user files, validates syntax, keeps unrelated tmux settings, and loads the managed fragment in the running server. A foreground session is preserved. If a project directory does not exist, create it before supplying `--start-dir`. The choice applies to a first start without a saved layout.
+- The installer recognises a Fedora-style `~/.bashrc.d` loader. If the target uses a custom loader, check it actually sources `~/.bashrc.d/tmux.bash` once. Without a loader the installer adds a guarded source line to `~/.bashrc`. Standard tmux config discovery covers `~/.tmux.conf` or an existing XDG `tmux/tmux.conf`. Check `tmux display-message -p '#{config_files}'` if the server uses a custom `-f` path.
+- The dedicated helpers, autostart file and binding overrides may already exist. Review conflicts before `./setup install --replace`. Keep an independent backup for custom integrations. Avoid relying on duplicate bindings. The reference uses F8, prefix Y and after-load-buffer slot 72.
+- `./setup check` compares the installed configuration against the checkout. It checks live tmux settings when a server is present. A fresh install needs to launch once before the watcher can report success. It cannot independently verify the user's hardware or GitHub account.
+- The dependency `websockets==16.1.1` lives under `~/.local/opt/codex-dictation/direct/lib`. No global Python packages are changed. The voice helper uses a shared local app-server and requires a model that advertises audio support. Recheck after CLI upgrades.
+
+## Verification
+
+Run these from the checkout after installation. The tests leave the user's live tmux server alone.
+
+```bash
+./setup check
+./tests/workspace.py
+./tests/workspace.py --desktop
+./tests/clipboard.py
+./tests/voice.py
+```
+
+| Test | Evidence of a pass |
+| --- | --- |
+| Workspace | A temporary home with a fake Codex executable survives a fresh installation, a repeat install, killing the isolated tmux server, rebuilding two windows and four panes, restarting the saver, and rollback. The working directory containing shell punctuation stays literal. |
+| Desktop | Runs the installed launcher command and a second XFCE terminal on an isolated X server. Both join the same session. With Xephyr a small test window may appear. |
+| Clipboard | A synthetic selection reaches both X selections on a separate test display. Ordinary and named buffers leave them unchanged. |
+| Voice | Checks the installed scripts, device name, capabilities, meter, playback, cancellation and one confirmed synthetic send to a disposable loopback endpoint. Run it with a signed-in compatible Codex session open. It reads local model and thread metadata. No microphone capture or real chat submission occurs. |
+
+The workspace test normally installs a fresh wheel in a disposable home. To reuse a verified local installation, set `QVM_TEST_LIB="$HOME/.local/opt/codex-dictation/direct/lib"` for the test process.
+
+**User acceptance.** Select harmless text in Codex and paste it into a local editor. Scroll the transcript and a long shell output. Open a second terminal and confirm it sees the same window. Press Fn+F8, record a pause, replay, then discard. Only send another voice message if you want that recording in the chat. To check persistence after a real restart, save work, run `~/.local/bin/qubes-workspace save`, then shut down normally. The next graphical start should reopen the workspace.
+
+## Rollback
+
+`./setup rollback` restores only the most recent changed configuration files. It refuses to overwrite files edited after installation. Look under `~/.local/state/qubes-vm-setup/backups/` for the manifest and private originals. Keep those backups in this VM. They can include the prior Bash configuration. The installed dependency, CLI, login and saved layout remain local. Existing tmux jobs and settings persist until the current server exits. Plan a normal restart after saving work.

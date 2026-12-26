@@ -1,0 +1,84 @@
+#!/usr/bin/python3 -I
+"""Own this qube's two X11 text selections while they are in use."""
+import os
+import sys
+
+
+def recall():
+    """Re-copy the last tmux selection, skipping one accidental blank drag."""
+    import re
+    import subprocess
+
+    def tmux(*args):
+        return subprocess.check_output(["/usr/bin/tmux", *args], stderr=subprocess.DEVNULL)
+
+    try:
+        names = tmux("list-buffers", "-F", "#{buffer_name}").splitlines()
+        for name in names[:2]:
+            # Stop at an explicitly named buffer. Do not search old history.
+            if not re.fullmatch(rb"buffer[0-9]+", name):
+                break
+            data = tmux("save-buffer", "-b", name, "-")
+            if data.strip():
+                return data
+    except subprocess.CalledProcessError:
+        pass
+    return b""
+
+
+def notify(message):
+    import subprocess
+    subprocess.run(["/usr/bin/tmux", "display-message", message], check=False)
+
+
+def main():
+    if not os.environ.get("DISPLAY"):
+        return
+    recovering = sys.argv[1:] == ["--recover"]
+    data = recall() if recovering else sys.stdin.buffer.read()
+    if not data or b"\0" in data:
+        if recovering:
+            notify("No recent tmux text selection to recover")
+        return
+    try:
+        value = data.decode("utf-8")
+    except UnicodeDecodeError:
+        if recovering:
+            notify("The last tmux selection is not UTF-8 text")
+        return
+
+    # The tmux job may finish immediately. X11 needs a live selection owner.
+    if os.fork():
+        return
+    os.setsid()
+    with open(os.devnull, "r+b") as sink:
+        for fd in (0, 1, 2):
+            os.dup2(sink.fileno(), fd)
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, GLib, Gtk
+
+    if not Gtk.init_check([])[0]:
+        return
+    atoms = (Gdk.SELECTION_CLIPBOARD, Gdk.SELECTION_PRIMARY)
+    selections = [Gtk.Clipboard.get(atom) for atom in atoms]
+
+    def check_ownership():
+        owners = (Gdk.selection_owner_get(a) for a in atoms)
+        if not any(w and w.get_window_type() != Gdk.WindowType.FOREIGN for w in owners):
+            Gtk.main_quit()
+        return GLib.SOURCE_REMOVE
+
+    for selection in selections:
+        selection.connect("owner-change", lambda *_: GLib.idle_add(check_ownership))
+        selection.set_text(value, -1)
+    Gdk.Display.get_default().sync()
+    if recovering:
+        notify("Recovered tmux selection to the local clipboard")
+    GLib.idle_add(check_ownership)
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

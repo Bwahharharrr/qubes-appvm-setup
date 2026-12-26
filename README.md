@@ -1,0 +1,68 @@
+# Qubes AppVM setup
+
+Open a new Qubes AppVM in XFCE Terminal with the `main` tmux workspace, Codex in the first pane, touchpad scrolling, local clipboard integration and a push-to-record voice popup. New terminals join the same live session. After shutdown, a local snapshot rebuilds the workspace.
+
+## Quick start
+
+Work as the regular user inside the target AppVM. Use the qube's own GitHub authentication to clone the private repository.
+
+```bash
+git clone git@github.com:Bwahharharrr/qubes-appvm-setup.git "$HOME/qubes-vm-setup"
+cd "$HOME/qubes-vm-setup"
+./setup install --install-codex
+./setup check
+```
+
+`--install-codex` uses the [official Codex installer](https://developers.openai.com/codex/cli/) only if the CLI is missing. Omit the flag for an existing install. The recorder installs a pinned Python dependency under the user's home. The installer runs no system package manager. See [prerequisites](docs/installation.md) if a check fails. To inspect before applying, run `./setup doctor` and `./setup install --dry-run`.
+
+To start in a particular project on first launch, add `--start-dir "$HOME/path/to/project"` to the install command. The directory must exist. The default is home. For a clean VM with no GitHub access, [transfer the working tree](docs/installation.md#copy-without-github-access) instead of copying an SSH key.
+
+**Start now** by opening XFCE Terminal or running `"$HOME/.local/bin/qubes-workspace"` in an interactive shell outside tmux. Sign in to Codex in the target qube and review its workspace trust prompt. Use the Qubes device menu to allow the microphone when wanted. On future graphical starts, the desktop entry launches a terminal automatically. Installation inside a running `main` preserves the current windows and starts the saver.
+
+## Daily use
+
+| Action | Control |
+| --- | --- |
+| Pause and think while recording | F8 or Fn+F8 inside Codex. Silence keeps recording. |
+| Stop recording for review | Enter or F8 |
+| Review the recording | Space to play or return, Esc to discard, separate Enter to send |
+| Scroll | Two fingers. Codex handles its own transcript. A shell scrolls through tmux history. |
+| Copy within the qube | Drag over a reply and release. Codex shows the character count on supported builds. |
+| Paste | Ctrl+Shift+V in XFCE Terminal, Ctrl+V in a graphical editor, middle-click for PRIMARY |
+| Recover the previous selection | Ctrl+B then Shift+Y |
+| Detach without leaving programs | Ctrl+B then D |
+| New window or switch windows | Ctrl+B then C, or Ctrl+B then N / P |
+| Split horizontally or vertically | Ctrl+B then % for left/right, or Ctrl+B then " for top/bottom |
+| Save immediately | `~/.local/bin/qubes-workspace save` |
+| Check recent saves | `~/.local/bin/qubes-workspace status` |
+
+Prefix examples assume tmux's standard Ctrl+B. Custom prefix settings survive installation.
+
+## What survives
+
+- Closing a terminal detaches from tmux. While the qube runs, opening another terminal reconnects to the same processes.
+- A full VM shutdown ends processes. About every 10 seconds the saver checks `main`. It keeps a private local snapshot of window numbers, manual window names, pane layout, focus, zoom, working directories, and identifiable Codex thread IDs. Save manually immediately before shutdown to capture the last few seconds.
+- A cold start restores that snapshot. An identified Codex pane runs `codex resume UUID`. An ambiguous one opens the resume picker. Other panes return to shells. Missing directories fall back to home. Background commands, partial prompts, terminal output, active recordings, clipboard contents and unsaved edits are not restored. No prompt is submitted at login.
+- A new qube without a snapshot starts its own Codex workspace. There is no cross-qube chat or project synchronisation. Configuration and state live under `$HOME`. Use a persistent AppVM. A disposable qube discards its changes.
+
+## Maintenance
+
+```bash
+cd "$HOME/qubes-vm-setup"
+git pull --ff-only
+./setup install --dry-run
+./setup install
+./setup check
+```
+
+Review any conflicts. Use `--replace` only after reading the listed files. It backs up and replaces dedicated helpers and allows the managed tmux settings to take precedence. `./setup rollback` restores the last changed file set and refuses to overwrite later edits. Restart the session when safe for a full rollback. Keep the old files and user state until satisfied. See [installation and rollback](docs/installation.md).
+
+## Guides
+
+- [Instructions for an agent setting up the next VM](AGENTS.md)
+- [Installation, prerequisites, tests and rollback](docs/installation.md)
+- [Startup, shell, tmux and Codex recovery](docs/workspace.md)
+- [Codex selection, scrolling and X11 clipboard](docs/codex-clipboard-setup.md)
+- [Voice setup with standalone code and tests](docs/codex-direct-voice-setup.md)
+
+This repository ships configuration and code only. Never add a live home directory, `.ssh`, `.codex`, OAuth credentials, conversation history, snapshots or recordings.

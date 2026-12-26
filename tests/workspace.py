@@ -1,0 +1,206 @@
+#!/usr/bin/python3 -I
+"""Exercise a real isolated tmux server with a disposable HOME and fake Codex."""
+
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TID = "11111111-1111-4444-8888-111111111111"
+STUB = """#!/usr/bin/python3
+import os, time, sys, json
+from pathlib import Path
+h=Path.home()
+if len(sys.argv)==1:
+    (h/'new').touch()
+    os.execv(sys.argv[0],[sys.argv[0],'resume','THREAD'])
+(h/'invocations').open('a').write(json.dumps([sys.argv[1:],os.getcwd()])+'\\n')
+time.sleep(150)
+""".replace("THREAD", TID)
+
+
+def run_tests(h, display_env=None):
+    env = dict(
+        os.environ,
+        HOME=str(h),
+        SHELL="/bin/bash",
+        TMUX_TMPDIR=str(h),
+        CODEX_HOME=str(h / ".codex"),
+        XDG_CONFIG_HOME=str(h / ".config"),
+        PATH=str(h / ".local/bin") + ":/usr/bin:/bin",
+        TERM="xterm-256color",
+    )
+    if display_env:
+        env.update(
+            {k: display_env[k] for k in ("DISPLAY", "XAUTHORITY", "GDK_BACKEND", "NO_AT_BRIDGE")}
+        )
+        env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    for k in ("TMUX", "TMUX_PANE", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "BASH_ENV"):
+        env.pop(k, None)
+    # Never talk to the user's actual tmux socket or actual Codex.
+    assert str(h).startswith("/tmp/qubes-workspace-") and not (h / ".codex").exists()
+
+    def run(*args, success=True):
+        proc = subprocess.run(args, env=env, text=True, cwd=h, capture_output=True, timeout=60)
+        if (proc.returncode == 0) != success:
+            raise AssertionError((args, proc.stdout[-800:], proc.stderr[-800:]))
+        return proc.stdout.strip()
+
+    def mux(*args):
+        return run("tmux", *args)
+
+    def wait(check, seconds=8):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            if check():
+                return
+            time.sleep(0.15)
+        raise AssertionError("timed out waiting for " + str(check))
+
+    exe = h / ".local/bin"
+    exe.mkdir(parents=True)
+    # Use a Python interpreter alias so both /proc/comm and argv[0] are codex.
+    (h / "stub").mkdir()
+    (h / "stub/codex").symlink_to("/usr/bin/python3")
+    (exe / "codex").write_text(STUB.replace("#!/usr/bin/python3", "#!" + str(h / "stub/codex")))
+    (exe / "codex").chmod(0o700)
+    app = exe / "qubes-workspace"
+    setup = ROOT / "setup"
+    state = h / ".local/state/qubes-vm-setup"
+    initial = "set -g history-limit 7654\n"
+    (h / ".tmux.conf").write_text(initial)
+    (h / ".bashrc").write_text("export QUBE_TEST_FLAG=on\n")
+    (h / ".bash_profile").write_text('source "$HOME/.bashrc"\n')
+    wd = h / "work and $(touch bad)"
+    wd.mkdir()
+    # Optional cache for offline repeated testing. The normal path installs a fresh wheel.
+    src = os.getenv("QVM_TEST_LIB")
+    if src:
+        shutil.copytree(src, h / ".local/opt/codex-dictation/direct/lib")
+    assert "Would update" in run(setup, "install", "--dry-run", "--start-dir", wd)
+    assert not app.exists()
+    run(setup, "install", "--start-dir", wd)
+    repeated = run(setup, "install")
+    assert "already current" in repeated, repeated
+    assert "on" == run("/bin/bash", "-ic", 'printf "%s" "$QUBE_TEST_FLAG"')
+    assert not (h / "new").exists()
+    run(setup, "check")
+    print("PASS clean install, repeat install, shell guard and check")
+    clients = []
+
+    def launch(*args):
+        client = subprocess.Popen(
+            args, env=env, cwd=h, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        clients.append(client)
+
+    try:
+        if display_env:
+            entry = (h / ".config/autostart/tmux.desktop").read_text()
+            launch(
+                *shlex.split(
+                    next(line[5:] for line in entry.splitlines() if line.startswith("Exec="))
+                )
+            )
+            wait(lambda: (h / "invocations").exists(), 15)
+            launch("xfce4-terminal", "--disable-server", "--execute", "/bin/bash", "-i")
+            wait(lambda: len(mux("list-clients", "-F", "#{session_name}").splitlines()) == 2)
+            assert mux("list-clients", "-F", "#{session_name}").splitlines() == ["main", "main"]
+            print("PASS two XFCE windows share main through the desktop command and Bash")
+        else:
+            run(app, "prepare")
+        assert mux("display-message", "-p", "#{socket_path}").startswith(str(h) + "/")
+        wait(lambda: (h / "invocations").exists())
+        assert (h / "new").is_file()
+        assert mux("show", "-gv", "history-limit") == "7654"
+        assert mux("show", "-gv", "mouse") == "on"
+        assert "direct/voice.py" in mux("list-keys", "-T", "root", "F8")
+        assert "tmux-x11-copy" in mux("show-hooks", "-g", "after-load-buffer")
+        assert "send-keys -M" in mux("list-keys", "-T", "root", "MouseDrag1Pane")
+        assert "copy-mode -e" in mux("list-keys", "-T", "root", "WheelUpPane")
+        assert "codex" == mux("list-panes", "-F", "#{pane_current_command}")
+        run(app, "prepare")
+        assert mux("list-windows", "-F", "#{window_index}") == "0"
+        print("PASS Codex in first pane, scrolling, drag, voice and clipboard bindings")
+        mux("split-window", "-h", "-c", str(h))
+        mux("split-window", "-v", "-c", str(wd))
+        mux("rename-window", "Review work")
+        mux("new-window", "-t", "main:3", "-c", str(h))
+        mux("select-window", "-t", "main:0")
+        mux("select-pane", "-t", "main:0.1")
+        mux("send-keys", "-t", "main:3.0", "echo SECRET_FIXTURE; sleep 100", "Enter")
+        time.sleep(0.5)
+        fmt = "#{window_index} #{pane_index} #{pane_active} #{pane_current_path} #{pane_width}x#{pane_height}"
+        expected = mux("list-panes", "-s", "-F", fmt)
+        run(app, "save")
+        snapshot = state / "session.json"
+        saved = snapshot.read_text()
+        assert "SECRET_FIXTURE" not in saved and "sleep" not in saved
+        assert TID in saved, saved
+        assert snapshot.stat().st_mode & 0o777 == 0o600
+        print("PASS snapshot saved the thread and layout without command text")
+        wait(lambda: (state / "watch.ok").exists(), 17)
+        assert "Recent good snapshot: True" in run(app, "status")
+        sock = h / ("tmux-" + str(os.getuid())) / "default"
+        beat = (state / "watch.ok").stat().st_mtime_ns
+        run("tmux", "-S", str(sock), "kill-server")
+        time.sleep(0.6)
+        if display_env:
+            launch(
+                *shlex.split(
+                    next(line[5:] for line in entry.splitlines() if line.startswith("Exec="))
+                )
+            )
+        else:
+            run(app, "prepare")
+        wait(lambda: len((h / "invocations").read_text().splitlines()) == 2)
+        if display_env:
+            time.sleep(0.8)
+        actual = mux("list-panes", "-s", "-F", fmt)
+        assert actual == expected, (actual, expected)
+        assert "Review work" == mux("display-message", "-p", "#{window_name}")
+        assert "bash" == mux("display-message", "-p", "-t", "main:3.0", "#{pane_current_command}")
+        assert json.loads((h / "invocations").read_text().splitlines()[-1]) == [
+            ["resume", TID],
+            str(wd),
+        ]
+        assert not (h / "bad").exists()
+        print(
+            "PASS cold start restored 2 windows, 4 panes, directories, focus, thread and no command replay"
+        )
+        run(setup, "check")
+        assert mux("list-sessions", "-F", "#{session_name}") == "main"
+        wait(lambda: (state / "watch.ok").stat().st_mtime_ns > beat, 18)
+        print("PASS automatic saving active after cold start")
+        run(setup, "rollback")
+        assert (h / ".tmux.conf").read_text() == initial and not app.exists()
+        assert (h / ".bashrc").read_text() == "export QUBE_TEST_FLAG=on\n"
+        print("PASS rollback restored original configuration")
+    finally:
+        # Only this test's private socket is permitted here.
+        sock = h / ("tmux-" + str(os.getuid())) / "default"
+        if sock.exists():
+            subprocess.run(["tmux", "-S", str(sock), "kill-server"], env=env, capture_output=True)
+
+        for proc in clients:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="qubes-workspace-", dir="/tmp") as d:
+        if "--desktop" in sys.argv:
+            sys.path.insert(0, str(ROOT / "tests"))
+            from clipboard import nested_display
+
+            with nested_display(Path(d)) as (env, _):
+                run_tests(Path(d), env)
+        else:
+            run_tests(Path(d))

@@ -1,0 +1,350 @@
+#!/usr/bin/python3 -I
+"""Join the live main session, or rebuild its last safe layout after shutdown."""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HOME = Path.home()
+STATE = HOME / ".local/state/qubes-vm-setup"
+SAVE = STATE / "session.json"
+OPT = HOME / ".config/qubes-vm-setup"
+SELF = HOME / ".local/bin/qubes-workspace"
+SETTINGS = json.loads((OPT / "settings.json").read_text())
+TMUX = SETTINGS["tmux"]
+SESSION = "main"
+TARGET = "=" + SESSION
+UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+INTERVAL = 10
+
+
+def mux(*args, optional=False):
+    result = subprocess.run([TMUX, *args], capture_output=True, text=True, timeout=10)
+    if result.returncode and not optional:
+        raise RuntimeError(result.stderr.strip() or "tmux command failed")
+    return None if result.returncode else result.stdout.removesuffix("\n")
+
+
+def lock(name, wait=True):
+    handle = (STATE / name).open("a+")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+    except BlockingIOError:
+        handle.close()
+        return None
+    return handle
+
+
+def present():
+    return mux("has-session", "-t", TARGET, optional=True) is not None
+
+
+def directory(path):
+    if isinstance(path, str) and path.startswith("/") and "\0" not in path:
+        try:
+            if Path(path).is_dir():
+                return path
+        except OSError:
+            pass
+    return str(HOME)
+
+
+def running_thread(tty):
+    """Only a validated resume UUID may survive from the foreground command."""
+    if not re.fullmatch(r"/dev/pts/\d+", tty):
+        return None
+    try:
+        pgrp = (
+            subprocess.check_output(
+                ["/usr/bin/ps", "-t", tty, "-o", "tpgid="], timeout=3, stderr=subprocess.DEVNULL
+            )
+            .split()[0]
+            .decode()
+        )
+        if not pgrp.isdigit():
+            return None
+        proc = Path("/proc") / pgrp
+        if (proc / "comm").read_text().strip() != "codex":
+            return None
+        argv = (proc / "cmdline").read_bytes().decode(errors="replace").split("\0")
+        if "resume" in argv:
+            value = argv[argv.index("resume") + 1]
+            if UUID.fullmatch(value):
+                return value
+    except (OSError, IndexError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def resolve_chats(panes):
+    """Match open chats by explicit ID or an unambiguous project directory."""
+    if not panes:
+        return
+    # This uses only metadata from the local server. Never write chat text or titles.
+    try:
+        sys.path.insert(0, str(HOME / ".local/opt/codex-dictation/direct"))
+        import voice
+
+        sys.path.pop(0)
+        chats = {}
+        with voice.Client() as client:
+            for tid in list(client.items("thread/loaded/list")):
+                if not UUID.fullmatch(tid):
+                    continue
+                info = client.read(tid)
+                if (
+                    info.get("canAcceptDirectInput")
+                    and not info.get("parentThreadId")
+                    and not info.get("ephemeral")
+                ):
+                    chats[tid] = info.get("cwd")
+    except Exception:
+        # An exact startup argument still works when the daemon isn't available.
+        return
+    for pane in panes:
+        tid = pane.get("thread")
+        if tid and tid in chats:
+            pane["cwd"] = directory(chats[tid])
+        elif not tid:
+            hits = [k for k, cwd in chats.items() if cwd == pane["cwd"]]
+            if len(hits) == 1 and sum(p["cwd"] == pane["cwd"] for p in panes) == 1:
+                pane["thread"] = hits[0]
+
+
+def capture():
+    windows = []
+    codex_panes = []
+    fields = (
+        "#{window_id}\t#{window_index}\t#{window_active}\t#{window_layout}\t"
+        "#{window_zoomed_flag}\t#{window_width}\t#{window_height}\t#{automatic-rename}"
+    )
+    for line in mux("list-windows", "-t", TARGET, "-F", fields).splitlines():
+        wid, index, active, layout, zoom, width, height, auto = line.split("\t")
+        window = dict(
+            index=int(index),
+            active=active == "1",
+            layout=layout,
+            zoom=zoom == "1",
+            width=int(width),
+            height=int(height),
+            panes=[],
+        )
+        if auto == "0":
+            name = mux("display-message", "-p", "-t", wid, "#{window_name}")
+            if name and name.isprintable() and "#" not in name and len(name) <= 128:
+                window["name"] = name
+        fmt = "#{pane_active}\t#{pane_tty}\t#{pane_current_command}\t#{pane_current_path}"
+        for row in mux("list-panes", "-t", wid, "-F", fmt).splitlines():
+            focused, tty, command, cwd = row.split("\t", 3)
+            pane = dict(active=focused == "1", cwd=directory(cwd), codex=command == "codex")
+            if pane["codex"]:
+                pane["thread"] = running_thread(tty)
+                codex_panes.append(pane)
+            window["panes"].append(pane)
+        if not window["panes"]:
+            raise ValueError("No panes")
+        windows.append(window)
+    if not windows:
+        raise ValueError("No windows")
+    resolve_chats(codex_panes)
+    return dict(version=1, windows=windows)
+
+
+def snapshot():
+    with lock("write.lock"):
+        content = json.dumps(capture(), sort_keys=True, indent=2) + "\n"
+        if SAVE.is_file() and SAVE.read_text() == content:
+            return
+        with tempfile.NamedTemporaryFile(mode="w", dir=STATE, delete=False) as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(stream.name, SAVE)
+
+
+def saved_windows():
+    try:
+        state = json.loads(SAVE.read_text())
+        if state["version"] != 1 or not 1 <= len(state["windows"]) <= 100:
+            raise ValueError
+        for window in state["windows"]:
+            if not 1 <= len(window["panes"]) <= 100 or not 0 <= window["index"] < 100000:
+                raise ValueError
+            if not re.fullmatch(r"[0-9a-f]{4},[0-9x,{}\[\]]+", window["layout"]):
+                raise ValueError
+            for pane in window["panes"]:
+                if not isinstance(pane["cwd"], str) or not isinstance(pane["codex"], bool):
+                    raise ValueError
+        return state["windows"]
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, TypeError, KeyError):
+        print("Could not read workspace layout. Starting a fresh workspace.", file=sys.stderr)
+        if SAVE.is_file():
+            os.replace(SAVE, STATE / ("invalid-" + str(time.time_ns()) + ".json"))
+    return [
+        dict(index=0, active=True, panes=[dict(cwd=SETTINGS["start_dir"], codex=True, fresh=True)])
+    ]
+
+
+def launch_args(pane):
+    args = ["-c", directory(pane.get("cwd"))]
+    if pane["codex"] and SETTINGS["codex"]:
+        intent = pane.get("thread")
+        if not isinstance(intent, str) or not UUID.fullmatch(intent):
+            intent = "new" if pane.get("fresh") else "picker"
+        # tmux's multiple-argument form avoids interpreting stored paths as shell code.
+        args += [
+            "/usr/bin/env",
+            "QVM_CODEX=" + SETTINGS["codex"],
+            "QVM_CHAT=" + intent,
+            "/bin/bash",
+            "--rcfile",
+            str(OPT / "codex.bash"),
+            "-i",
+        ]
+    return args
+
+
+def restore():
+    windows = saved_windows()
+    temp = "restore-" + str(os.getpid())
+    target = "=" + temp
+    active = None
+    created = False
+    try:
+        for i, window in enumerate(windows):
+            panes = window["panes"]
+            if i == 0:
+                size = [
+                    "-x",
+                    str(max(2, min(4096, int(window.get("width", 120))))),
+                    "-y",
+                    str(max(2, min(2048, int(window.get("height", 36))))),
+                ]
+                create = ["new-session", "-s", temp, *size]
+            else:
+                create = ["new-window", "-t", target + ":" + str(window["index"])]
+            wid = mux(*create, "-d", "-P", "-F", "#{window_id}", *launch_args(panes[0]))
+            created = True
+            if i == 0 and "layout" in window:
+                current = mux("display-message", "-p", "-t", wid, "#{window_index}")
+                if int(current) != window["index"]:
+                    mux("move-window", "-s", wid, "-t", target + ":" + str(window["index"]))
+            if window.get("active"):
+                active = wid
+            if window.get("name"):
+                mux("rename-window", "-t", wid, "--", window["name"])
+            ids = [mux("list-panes", "-t", wid, "-F", "#{pane_id}").splitlines()[0]]
+            for pane in panes[1:]:
+                mux("select-layout", "-t", wid, "tiled")
+                last = ids[-1]
+                dims = mux("display-message", "-p", "-t", last, "#{pane_width} #{pane_height}")
+                width, height = map(int, dims.split())
+                axis = "-h" if width > height * 2 else "-v"
+                ids.append(
+                    mux(
+                        "split-window",
+                        "-d",
+                        axis,
+                        "-t",
+                        last,
+                        "-P",
+                        "-F",
+                        "#{pane_id}",
+                        *launch_args(pane),
+                    )
+                )
+            if len(ids) > 1:
+                if mux("select-layout", "-t", wid, window["layout"], optional=True) is None:
+                    mux("select-layout", "-t", wid, "tiled")
+            for pid, pane in zip(ids, panes):
+                if pane.get("active"):
+                    mux("select-pane", "-t", pid)
+            if window.get("zoom") and len(ids) > 1:
+                mux("resize-pane", "-Z", "-t", wid)
+        if active:
+            mux("select-window", "-t", active)
+        mux("rename-session", "-t", target, SESSION)
+    except Exception:
+        if created:
+            mux("kill-session", "-t", target, optional=True)
+        raise
+
+
+def arm():
+    # One watcher per home. It lives in a tmux job so detaching a client is harmless.
+    if present():
+        mux("run-shell", "-b", "-t", TARGET + ":", "exec " + shlex.quote(str(SELF)) + " watch")
+
+
+def watch():
+    guard = lock("watch.lock", wait=False)
+    if guard is None:
+        return
+    with guard:
+        while True:
+            time.sleep(INTERVAL)
+            if not present():
+                return
+            try:
+                snapshot()
+                (STATE / "watch.ok").touch()
+                (STATE / "watch.error").unlink(missing_ok=True)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                (STATE / "watch.error").write_text(type(exc).__name__ + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "mode",
+        default="attach",
+        nargs="?",
+        choices=["attach", "prepare", "watch", "arm", "save", "status"],
+    )
+    mode = parser.parse_args().mode
+    os.umask(0o077)
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if mode == "watch":
+        return watch()
+    if mode == "save":
+        return snapshot()
+    if mode == "arm":
+        return arm()
+    if mode == "status":
+        heartbeat = STATE / "watch.ok"
+        healthy = (
+            heartbeat.exists()
+            and time.time() - heartbeat.stat().st_mtime < 3 * INTERVAL
+            and not (STATE / "watch.error").exists()
+        )
+        print(
+            "Live main:",
+            present(),
+            "Saved layout:",
+            SAVE.is_file(),
+            "Recent good snapshot:",
+            healthy,
+        )
+        return
+    if mode == "attach" and os.environ.get("TMUX"):
+        raise SystemExit("Already inside tmux.")
+    with lock("restore.lock"):
+        if not present():
+            restore()
+        arm()
+    if mode == "attach":
+        os.execv(TMUX, [TMUX, "attach-session", "-t", TARGET])
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,453 @@
+#!/usr/bin/python3 -I
+"""Check, install or roll back one user's Qubes terminal and Codex setup."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+HOME = Path.home()
+ASSETS = ROOT / "assets"
+BASE = HOME / ".config/qubes-vm-setup"
+VOICE = HOME / ".local/opt/codex-dictation/direct"
+BACKUPS = HOME / ".local/state/qubes-vm-setup/backups"
+WORKSPACE = HOME / ".local/bin/qubes-workspace"
+BASH = HOME / ".bashrc.d/tmux.bash"
+DESKTOP = HOME / ".config/autostart/tmux.desktop"
+FRAGMENT = BASE / "tmux.conf"
+PYTHON = "/usr/bin/python3"
+MANAGED = "# qubes-vm-setup"
+os.umask(0o077)
+
+
+def executable(name):
+    for path in (HOME / ".local/bin" / name, Path("/usr/bin") / name):
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return shutil.which(name) or ""
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, text=True, **kwargs)
+
+
+def ok(*args):
+    return run(*args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def validate_host():
+    if os.geteuid() == 0 or HOME == Path("/root"):
+        raise SystemExit("Run as the regular user in an AppVM.")
+    if not re.fullmatch(r"/[a-zA-Z0-9_./-]+", str(HOME)):
+        raise SystemExit("Adapt tmux quoting for this home path before installing.")
+    if not (ASSETS / "voice/voice.py").is_file():
+        raise SystemExit("Run the setup script from a complete checkout.")
+
+
+def install_codex():
+    """Use the vendor installer only on explicit request and on a new system."""
+    if executable("codex"):
+        return
+    with tempfile.TemporaryDirectory(prefix="codex-install-") as folder:
+        script = folder + "/install.sh"
+        run(
+            "curl",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "-fsSL",
+            "https://chatgpt.com/codex/install.sh",
+            "-o",
+            script,
+            check=True,
+        )
+        run("/bin/sh", script, check=True)
+    if not executable("codex"):
+        raise SystemExit("Check PATH after the Codex installation.")
+
+
+def doctor():
+    checks = []
+
+    def check(label, result, hint=""):
+        print(("[ok]   " if result else "[need] ") + label + ("  " + hint if hint else ""))
+        checks.append(bool(result))
+
+    check("Python 3.10+", sys.version_info >= (3, 10), sys.version.split()[0])
+    for name in ("tmux", "xfce4-terminal", "codex", "parec", "pacat", "pactl", "ffmpeg", "ps"):
+        path = executable(name)
+        check(name, path, path)
+    gtk = "import gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk, Gdk"
+    check("Python GTK 3 clipboard bindings", ok(PYTHON, "-I", "-B", "-c", gtk))
+    check("Interactive X11 display", os.environ.get("DISPLAY"))
+    if executable("pactl"):
+        s = run(executable("pactl"), "list", "short", "sources", capture_output=True)
+        sources = [x.split()[1] for x in s.stdout.splitlines() if len(x.split()) > 1]
+        check("Microphone source", bool(sources), ", ".join(sources))
+    if executable("ffmpeg"):
+        enc = run(executable("ffmpeg"), "-hide_banner", "-encoders", capture_output=True)
+        check("libopus", "libopus" in enc.stdout)
+    if executable("tmux"):
+        print("       " + run(executable("tmux"), "-V", capture_output=True).stdout.strip())
+    if not (VOICE / "lib").is_dir():
+        check("pip for the private voice dependency", ok(PYTHON, "-m", "pip", "--version"))
+    print(
+        "Additional test dependencies:",
+        ", ".join(n for n in ("espeak-ng", "zstd", "desktop-file-validate") if not executable(n))
+        or "present",
+    )
+    return all(checks)
+
+
+def read(path):
+    return path.read_text() if path.is_file() else ""
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def signature(path):
+    return digest(path.read_bytes()) if path.is_file() else None
+
+
+def atomic(path, data, mode):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        out.write(data)
+        os.fchmod(out.fileno(), mode)
+    os.replace(out.name, path)
+
+
+def tmux_config():
+    default = HOME / ".tmux.conf"
+    other = Path(os.getenv("XDG_CONFIG_HOME") or HOME / ".config") / "tmux/tmux.conf"
+    if not default.exists() and other.exists():
+        return other
+    return default
+
+
+def shell_loader():
+    text = read(HOME / ".bashrc")
+    if not re.search(r"(?m)^(?!\s*#).*[.]bashrc[.]d(?:[/\s\"']|$)", text):
+        text = (
+            text.rstrip()
+            + "\n\n"
+            + MANAGED
+            + '\nif [[ -r "$HOME/.bashrc.d/tmux.bash" ]]; then\n    source "$HOME/.bashrc.d/tmux.bash"\nfi\n'
+        )
+    return text
+
+
+def config(args):
+    old = json.loads(read(BASE / "settings.json") or "{}")
+    cwd = Path(args.start_dir or old.get("start_dir", HOME)).expanduser().absolute()
+    if not cwd.is_dir():
+        raise SystemExit("Choose an existing --start-dir.")
+    device = args.mic or old.get("mic", "qubes-source")
+    if not re.fullmatch(r"[\w.-]+", device) or device.endswith(".monitor"):
+        raise SystemExit("Choose a microphone from pactl list short sources.")
+    return dict(start_dir=str(cwd), mic=device, tmux=executable("tmux"), codex=executable("codex"))
+
+
+def plan(settings):
+    tmux = settings["tmux"]
+
+    def render(path):
+        text = (ASSETS / path).read_text()
+        return (
+            text.replace("__HOME__", str(HOME))
+            .replace("__TMUX__", tmux)
+            .replace("__TERMINAL__", executable("xfce4-terminal"))
+        )
+
+    def adapted(text):
+        for name in ("tmux", "parec", "pacat", "ffmpeg", "ps"):
+            text = text.replace("/usr/bin/" + name, executable(name))
+        return text.replace("/home/user", str(HOME)).replace(
+            "--device=qubes-source", "--device=" + settings["mic"]
+        )
+
+    fragment = render("tmux.conf.in")
+    loader = 'source-file "' + str(FRAGMENT) + '"'
+    main = tmux_config()
+    text = read(main)
+    # Migrate exactly the old reference fragment. Preserve custom lines outside it.
+    if fragment in text:
+        text = text.replace(fragment, "", 1).rstrip()
+    if loader not in text.splitlines():
+        text = (text.rstrip() + "\n\n" if text.strip() else "") + MANAGED + "\n" + loader + "\n"
+    files = {
+        WORKSPACE: ((ASSETS / "qubes-workspace").read_text(), 0o700),
+        HOME / ".local/libexec/tmux-x11-copy": (
+            adapted((ASSETS / "tmux-x11-copy").read_text()),
+            0o700,
+        ),
+        BASE / "settings.json": (json.dumps(settings, indent=2, sort_keys=True) + "\n", 0o600),
+        BASE / "codex.bash": ((ASSETS / "codex.bash").read_text(), 0o600),
+        FRAGMENT: (fragment, 0o600),
+        VOICE / "voice.py": (adapted((ASSETS / "voice/voice.py").read_text()), 0o600),
+        VOICE / "tmux.conf": (adapted((ASSETS / "voice/tmux.conf").read_text()), 0o600),
+        BASH: ((ASSETS / "tmux.bash").read_text(), 0o600),
+        DESKTOP: (render("tmux.desktop.in"), 0o600),
+        main: (text, 0o600),
+    }
+    bashrc = HOME / ".bashrc"
+    if shell_loader() != read(bashrc):
+        files[bashrc] = (
+            shell_loader(),
+            (bashrc.stat().st_mode & 0o777) if bashrc.exists() else 0o600,
+        )
+    return files
+
+
+def dependency():
+    lib = VOICE / "lib"
+    probe = (
+        "import sys;sys.path.insert(0,sys.argv[1]);import websockets;"
+        "from websockets.sync.client import unix_connect;"
+        "assert websockets.__version__=='16.1.1' and websockets.__file__.startswith(sys.argv[1]+'/')"
+    )
+    if ok(PYTHON, "-I", "-B", "-c", probe, str(lib)):
+        return
+    if lib.exists() or lib.is_symlink():
+        raise SystemExit("Existing voice/lib differs. Review and move it aside before installing.")
+    VOICE.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=VOICE) as temp:
+        run(
+            PYTHON,
+            "-m",
+            "pip",
+            "install",
+            "--disable-pip-version-check",
+            "--only-binary=:all:",
+            "--no-deps",
+            "--target",
+            temp + "/lib",
+            "websockets==16.1.1",
+            check=True,
+        )
+        if not ok(PYTHON, "-I", "-B", "-c", probe, temp + "/lib"):
+            raise RuntimeError("The installed websockets module failed its import check.")
+        os.replace(temp + "/lib", lib)
+
+
+def pointer():
+    which = read(BACKUPS / "latest").strip()
+    if re.fullmatch(r"[0-9-]+", which):
+        return BACKUPS / which
+    return None
+
+
+def backup(changes):
+    folder = BACKUPS / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    folder.mkdir(parents=True, mode=0o700)
+    manifest = {"previous": read(BACKUPS / "latest").strip(), "items": {}}
+    for i, (path, (text, _mode)) in enumerate(changes.items()):
+        key = str(path.relative_to(HOME))
+        item = {"after": digest(text.encode())}
+        if path.exists():
+            item["saved"] = str(i)
+            item["mode"] = path.stat().st_mode & 0o777
+            (folder / str(i)).write_bytes(path.read_bytes())
+        manifest["items"][key] = item
+    (folder / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    return folder
+
+
+def undo(folder, partial=False):
+    record = json.loads((folder / "manifest.json").read_text())
+    for rel, item in record["items"].items():
+        path = HOME / rel
+        if not path.is_relative_to(HOME) or ".." in path.parts or path.is_symlink():
+            raise SystemExit("Unsafe rollback path.")
+        if not partial and signature(path) != item["after"]:
+            raise SystemExit("Changed since install. Merge the backup manually for " + str(path))
+    for rel, item in reversed(list(record["items"].items())):
+        path = HOME / rel
+        if "saved" in item:
+            atomic(path, (folder / item["saved"]).read_bytes(), item["mode"])
+        else:
+            path.unlink(missing_ok=True)
+    if not partial:
+        atomic(BACKUPS / "latest", record["previous"].encode(), 0o600)
+    print("Configuration files restored. Existing tmux clients keep their settings until restart.")
+
+
+def install(args):
+    if args.install_codex and not args.dry_run:
+        install_codex()
+    if not doctor():
+        raise SystemExit("See README.md for missing prerequisites. No configuration files changed.")
+    settings = config(args)
+    sources = run(executable("pactl"), "list", "short", "sources", capture_output=True).stdout
+    if settings["mic"] not in {s.split()[1] for s in sources.splitlines() if len(s.split()) > 1}:
+        raise SystemExit("Select an available microphone with --mic NAME.")
+    for command in ("tmux", "xfce4-terminal", "codex", "parec", "pacat", "ffmpeg", "ps"):
+        if not re.fullmatch(r"/[a-zA-Z0-9_./-]+", executable(command)):
+            raise SystemExit("Review executable path for " + command)
+    files = plan(settings)
+    changes = {}
+    conflicts = []
+    before = {}
+    if pointer():
+        before = json.loads((pointer() / "manifest.json").read_text())["items"]
+    for path, (content, mode) in files.items():
+        if path.is_symlink() or not path.resolve().is_relative_to(HOME.resolve()):
+            raise SystemExit("Review linked file before installation: " + str(path))
+        if path.is_file() and read(path) == content and (path.stat().st_mode & 0o777) == mode:
+            continue
+        if path.exists() and path not in (tmux_config(), HOME / ".bashrc"):
+            key = str(path.relative_to(HOME))
+            if signature(path) != before.get(key, {}).get("after"):
+                conflicts.append(path)
+        changes[path] = (content, mode)
+    original = read(tmux_config())
+    if MANAGED not in original and files[FRAGMENT][0] not in original:
+        if re.search(
+            r"(?m)^(?!\s*#).*(?:\bF8\b|after-load-buffer\[72\]|copy-command|bind(?:-key)? Y |codex-dictation/.+conf)",
+            original,
+        ):
+            conflicts.append(tmux_config())
+    for path in changes:
+        print("Would update", path)
+    if args.dry_run:
+        for conflict in conflicts:
+            print("Review before replacement:", conflict)
+        print("Preview only. No files written.")
+        return
+    if conflicts and not args.replace:
+        raise SystemExit(
+            "Review conflicts first. --replace accepts a backed-up replacement of the listed helpers or binding overrides: "
+            + ", ".join(map(str, conflicts))
+        )
+    dependency()
+    tmux = settings["tmux"]
+    live = ok(tmux, "list-sessions")
+    folder = backup(changes) if changes else None
+    try:
+        for path, (content, mode) in changes.items():
+            atomic(path, content.encode(), mode)
+        for path in (BASH, BASE / "codex.bash", HOME / ".bashrc"):
+            run("/bin/bash", "-n", str(path), check=True)
+        if executable("desktop-file-validate"):
+            run(executable("desktop-file-validate"), str(DESKTOP), check=True)
+        if live:
+            for conf in (FRAGMENT, VOICE / "tmux.conf", tmux_config()):
+                run(tmux, "source-file", "-n", str(conf), check=True)
+            run(tmux, "source-file", str(FRAGMENT), check=True)
+        else:
+            # Parse with an isolated server and a non-interactive disposable pane.
+            with tempfile.TemporaryDirectory(prefix="qubes-conf-", dir="/tmp") as tmp:
+                test = [tmux, "-S", tmp + "/s", "-f", "/dev/null"]
+                try:
+                    run(*test, "new-session", "-d", "sleep 30", check=True)
+                    for conf in (FRAGMENT, VOICE / "tmux.conf", tmux_config()):
+                        run(*test, "source-file", "-n", str(conf), check=True)
+                finally:
+                    ok(*test, "kill-server")
+    except BaseException:
+        if folder:
+            undo(folder, partial=True)
+        raise
+    if folder:
+        atomic(BACKUPS / "latest", folder.name.encode(), 0o600)
+        print("Backup:", folder)
+    else:
+        print("Configuration already current.")
+    if live and ok(tmux, "has-session", "-t", "=main"):
+        run(str(WORKSPACE), "save", check=True)
+        run(str(WORKSPACE), "arm", check=True)
+        print("Live main preserved. Workspace saving enabled.")
+    else:
+        print("Open XFCE Terminal or start the AppVM normally to join main.")
+
+
+def check(args):
+    good = doctor()
+    settings = config(args)
+    for path, (content, mode) in plan(settings).items():
+        current = path.is_file() and read(path) == content and (path.stat().st_mode & 0o777) == mode
+        if not current:
+            print("[need]", path)
+            good = False
+    if WORKSPACE.exists():
+        if executable("pactl"):
+            sources = run(
+                executable("pactl"), "list", "short", "sources", capture_output=True
+            ).stdout
+            if settings["mic"] not in {
+                s.split()[1] for s in sources.splitlines() if len(s.split()) > 1
+            }:
+                print("[need] Configured microphone is unavailable")
+                good = False
+        good = (
+            ok(
+                PYTHON,
+                "-I",
+                "-B",
+                "-c",
+                "import sys;sys.path.insert(0,sys.argv[1]);from websockets.sync.client import unix_connect",
+                str(VOICE / "lib"),
+            )
+            and good
+        )
+        run(str(WORKSPACE), "status")
+    if good and ok(settings["tmux"], "list-sessions"):
+        checks = [
+            (["show-options", "-gv", "mouse"], "on"),
+            (["list-keys", "-T", "root", "F8"], str(VOICE / "voice.py")),
+            (["show-hooks", "-g", "after-load-buffer"], "tmux-x11-copy"),
+        ]
+        for cmd, expected in checks:
+            if expected not in run(settings["tmux"], *cmd, capture_output=True).stdout:
+                good = False
+                print("[need] Active tmux", cmd[-1])
+    if not good:
+        raise SystemExit("Check failed. Review the items above.")
+    print(
+        "Installed files and prerequisites match. Use the live checklist to verify device access."
+    )
+
+
+def main():
+    validate_host()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "action", choices=("doctor", "install", "check", "rollback"), nargs="?", default="check"
+    )
+    parser.add_argument("--start-dir", help="First Codex working directory on a fresh VM")
+    parser.add_argument("--mic", help="PulseAudio input source name")
+    parser.add_argument("--dry-run", action="store_true", help="Show installation changes only")
+    parser.add_argument(
+        "--install-codex", action="store_true", help="Run the official Codex installer if absent"
+    )
+    parser.add_argument(
+        "--replace", action="store_true", help="Back up and replace conflicting managed helpers"
+    )
+    args = parser.parse_args()
+    if args.action != "install" and (args.dry_run or args.replace or args.install_codex):
+        parser.error("--dry-run, --replace and --install-codex apply only to install")
+    if args.action == "doctor":
+        sys.exit(0 if doctor() else 1)
+    elif args.action == "rollback":
+        if not pointer():
+            raise SystemExit("No previous installation backup.")
+        undo(pointer())
+    elif args.action == "install":
+        install(args)
+    else:
+        check(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,18 @@
+# Let two-finger scrolling move through tmux's pane history.
+set -g mouse on
+
+# Send tmux copy-mode selections and explicit clipboard writes from Codex
+# (tmux load-buffer -w -) to the two local X11 selections. Keep ordinary
+# tmux buffers private. No Qubes inter-qube clipboard shortcuts are sent.
+set -s copy-command '__HOME__/.local/libexec/tmux-x11-copy'
+set-hook -g after-load-buffer[72] {
+    if-shell -F '#{&&:#{hook_flag_w},#{&&:#{==:#{hook_flag_b},},#{==:#{hook_argument_0},-}}}' {
+        run-shell -b '__TMUX__ save-buffer -b #{q:buffer_name} - | __HOME__/.local/libexec/tmux-x11-copy'
+    }
+}
+
+# Prefix then Shift+Y recovers the most recent text after a stray blank drag.
+bind-key Y run-shell -b '__HOME__/.local/libexec/tmux-x11-copy --recover'
+
+# F8 records locally. Only Enter on the review screen submits audio to Codex.
+source-file __HOME__/.local/opt/codex-dictation/direct/tmux.conf

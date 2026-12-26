@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.log
+*.bak
+.env*
+.ssh/
+.codex/
+*.key
+*.pem
+*.pub
+*.sqlite*
+*.jsonl
+session.json
+credentials*
+token*
