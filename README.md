@@ -2,7 +2,9 @@
 
 Open a new Qubes AppVM in XFCE Terminal with the `main` tmux workspace, Codex in the first pane, touchpad scrolling, local clipboard integration and a voice recorder below the chat. New terminals join the same live session. After shutdown, a local snapshot rebuilds the workspace.
 
-## Quick start
+**Using Codex on a Mac?** Follow [Install the F8 recorder on macOS](docs/macos.md). It adds the same recording and review controls to the Codex CLI in tmux. Your existing terminal, shell, clipboard and login stay in place.
+
+## Quick start for Qubes
 
 Work as the regular user inside the target AppVM. Use the qube's own GitHub authentication to clone the private repository.
 
@@ -82,6 +84,7 @@ Review any conflicts. Use `--replace` only after reading the listed files. It ba
 
 ## Guides
 
+- [F8 microphone setup, tests and rollback on macOS](docs/macos.md)
 - [Instructions for an agent setting up the next VM](AGENTS.md)
 - [Installation, prerequisites, tests and rollback](docs/installation.md)
 - [Startup, shell, tmux and Codex recovery](docs/workspace.md)

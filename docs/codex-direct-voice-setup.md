@@ -1,6 +1,8 @@
 # Voice messages and in-chat transcripts in Codex with tmux and Qubes
 
-**Use this guide for the current F8 workflow.** It contains the recorder, the tmux binding and all verification scripts. The older `codex-dictation-setup.md` describes a different workflow using local speech recognition.
+**On a Mac**, use the [macOS setup guide](macos.md) in the full repository. The installer builds the native microphone and replay helper from `assets/voice/macos_audio.swift`. The six embedded files below are the standalone **Qubes** distribution.
+
+**On Qubes**, this guide contains the recorder, the tmux binding and the verification scripts.
 
 **Already using the Qubes setup repo?** Follow the maintenance steps in its README. Run `git pull --ff-only`, `./setup doctor` and `./setup install --dry-run`. Review any conflicts before running `./setup install`, `./setup check` and `./tests/voice.py` in that order. This updates the installed recorder and checks all three send options. Follow “Verify the F8 recorder” in the installation guide. Skip the standalone extraction and activation steps below.
 
@@ -230,13 +232,27 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from websockets.sync.client import unix_connect
 
-TMUX = "/usr/bin/tmux"
+
+def homebrew(name):
+    # Never search the invoking shell's PATH or working directory.
+    for root in ("/opt/homebrew/bin", "/usr/local/bin"):
+        path=Path(root)/name
+        if path.is_file() and os.access(path,os.X_OK):
+            return str(path)
+    raise FileNotFoundError(name)
+
+
+TMUX = homebrew("tmux") if sys.platform=="darwin" else "/usr/bin/tmux"
+FFMPEG = homebrew("ffmpeg") if sys.platform=="darwin" else "/usr/bin/ffmpeg"
 SOCKET = Path(os.environ.get("CODEX_HOME") or Path.home()/".codex")/"app-server-control/app-server-control.sock"
 CAPTURE = ["/usr/bin/parec", "--device=qubes-source", "--raw", "--rate=16000",
            "--format=s16le", "--channels=1", "--latency-msec=70",
            "--client-name=Codex voice note", "--stream-name=Manual voice message"]
 PLAY = ["/usr/bin/pacat","--playback","--raw","--rate=16000","--format=s16le",
         "--channels=1","--latency-msec=100","--client-name=Local voice replay"]
+if sys.platform=="darwin":
+    CAPTURE = [str(HERE/"macos_audio"), "record"]
+    PLAY = [str(HERE/"macos_audio"), "play"]
 RATE = 16000
 BPS = RATE*2
 LIMIT = 3600*BPS
@@ -322,11 +338,78 @@ class Panel:
 panel_state=None
 
 
+def _mac_hint(raw):
+    # KERN_PROCARGS2 contains argc, executable, padding, argv, then environment.
+    # Match whole argv entries only. Never display or log the buffer.
+    count=int.from_bytes(raw[:4],"little")
+    executable,_,tail=raw[4:].partition(b"\0")
+    if not 0<count<=len(raw) or executable.rsplit(b"/",1)[-1]!=b"codex":
+        raise Problem("Cannot verify Codex arguments. Nothing sent.")
+    args=tail.lstrip(b"\0").split(b"\0",count)
+    if len(args)!=count+1:
+        raise Problem("Cannot verify Codex arguments. Nothing sent.")
+    return next((arg.decode() for arg in args[:count] if re.fullmatch(rb"[0-9a-f-]{36}",arg)),None)
+
+
+def _mac_foreground(device,leader):
+    import ctypes as c
+    import stat
+
+    # sys/proc_info.h: PROC_PIDTBSDINFO. Unlike ps output, this includes both
+    # the controlling tty device number and microsecond process start time.
+    class BSDInfo(c.Structure):
+        _fields_=([(n,c.c_uint32) for n in
+                   "flags status xstatus pid ppid uid gid ruid rgid svuid svgid reserved".split()]
+                  +[("comm",c.c_char*16),("name",c.c_char*32)]
+                  +[(n,c.c_uint32) for n in "files pgid jobc tdev tpgid nice".split()]
+                  +[("seconds",c.c_uint64),("micros",c.c_uint64)])
+
+    lib=c.CDLL("/usr/lib/libSystem.B.dylib")
+    tty_info=os.stat(device,follow_symlinks=False)
+    refused="Codex is no longer in the foreground."
+    if not stat.S_ISCHR(tty_info.st_mode) or tty_info.st_uid!=os.getuid():
+        raise Problem(refused)
+
+    def info(pid):
+        data=BSDInfo()
+        if (not 0<pid<2**31 or
+                lib.proc_pidinfo(pid,3,0,c.byref(data),c.sizeof(data))!=c.sizeof(data)
+                or data.pid!=pid or data.uid!=os.getuid() or data.ruid!=os.getuid()
+                or data.tdev!=tty_info.st_rdev):
+            raise Problem(refused)
+        return data
+
+    def identity():
+        group=info(leader).tpgid
+        proc=info(group)
+        if proc.comm!=b"codex" or proc.pgid!=group or proc.tpgid!=group or not proc.seconds:
+            raise Problem(refused)
+        return str(group),(proc.seconds,proc.micros)
+
+    group,started=identity()
+    mib=(c.c_int*3)(1,49,int(group))  # CTL_KERN, KERN_PROCARGS2
+    buf=c.create_string_buffer(os.sysconf("SC_ARG_MAX"))
+    length=c.c_size_t(len(buf))
+    if lib.sysctl(mib,3,buf,c.byref(length),None,0)!=0:
+        raise Problem(refused)
+    hint=_mac_hint(buf[:length.value])
+    if identity()!=(group,started):
+        raise Problem(refused)
+    return group,started,hint
+
+
 def target(pane):
     if not re.fullmatch(r"%\d+",pane):
         raise Problem("No Codex pane. Nothing sent.")
-    view = subprocess.check_output([TMUX,"display-message","-p","-t",pane,
-        "#{pane_current_command}|#{pane_tty}|#{pane_in_mode}|#{pane_id}"],timeout=3,text=True).strip()
+    fmt="#{pane_current_command}|#{pane_tty}|#{pane_in_mode}|#{pane_id}"
+    if sys.platform=="darwin":
+        view=mux("display-message","-p","-t",pane,fmt+"|#{pane_pid}")
+        command,device,mode,actual,pid=view.split("|")
+        if (command!="codex" or actual!=pane or mode!="0" or not pid.isdecimal()
+                or not re.fullmatch(r"/dev/ttys[0-9]+",device)):
+            raise Problem("The original pane is no longer in Codex.")
+        return view,*_mac_foreground(device,int(pid))
+    view=mux("display-message","-p","-t",pane,fmt)
     program, device, mode, actual = view.split("|")
     if program!="codex" or actual!=pane or mode!="0" or not re.fullmatch(r"/dev/pts/\d+", device):
         raise Problem("The original pane is no longer in Codex.")
@@ -515,7 +598,10 @@ def meter(db,width):
 
 def recording_screen(chat,elapsed,db,no_signal):
     width,_=size()
-    note="No signal. Check the Qubes microphone." if no_signal else "Scroll over the chat above. Pauses are fine."
+    note="Scroll over the chat above. Pauses are fine."
+    if no_signal:
+        note=("No signal. Check the Mac input level." if sys.platform=="darwin"
+              else "No signal. Check the Qubes microphone.")
     if width<len(note):
         note="No mic signal" if no_signal else "Pauses are fine."
     panel("Recording",stamp(elapsed)+"   Mic on","To  "+label(chat),
@@ -623,11 +709,28 @@ def stop(proc):
             pipe.close()
 
 
+def capture_error(proc):
+    if sys.platform!="darwin":
+        return Problem("Microphone unavailable. Check the qube microphone.")
+    try:
+        code=proc.wait(timeout=.5)
+    except subprocess.TimeoutExpired:
+        code=None
+    if code==3:
+        return Problem("Microphone permission denied. Check Privacy & Security. Nothing sent.")
+    if code==4:
+        return Problem("Microphone permission timed out. Nothing sent.")
+    return Problem("Microphone unavailable. Nothing sent.")
+
+
 def record(chat):
     data=bytearray()
     proc=subprocess.Popen(CAPTURE,stdout=subprocess.PIPE,stdin=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL,bufsize=0)
     try:
+        waiting=sys.platform=="darwin"
+        if waiting:
+            show("Waiting for microphone","Allow access if prompted.","Speak when Recording starts","Esc   Cancel")
         start=time.monotonic()
         tick=start
         db=METER_FLOOR
@@ -636,20 +739,26 @@ def record(chat):
             if panel_state:
                 panel_state.check()
             now=time.monotonic()
+            if sys.platform=="darwin" and now-last_read>(4 if data else 35):
+                raise Problem("Microphone timed out. Nothing sent.")
             if now>=tick:
                 # Respond immediately to speech and decay smoothly through pauses.
                 current=signal_db(data) if now-last_read<.16 else METER_FLOOR
                 db=max(current,db-75*(now-last_tick))
-                recording_screen(chat,now-start,db,now-last_signal>4)
+                if not waiting:
+                    recording_screen(chat,now-start,db,now-last_signal>4)
                 last_tick=now
                 tick=now+METER_INTERVAL
             ready=select.select([0,proc.stdout],[],[],max(0,tick-time.monotonic()))[0]
             if proc.stdout in ready:
                 block=os.read(proc.stdout.fileno(),min(16384,LIMIT-len(data)))
                 if not block:
-                    raise Problem("Microphone unavailable. Check the qube microphone.")
+                    raise capture_error(proc)
                 data.extend(block)
                 last_read=time.monotonic()
+                if waiting:
+                    waiting=False
+                    start=tick=last_signal=last_read
                 if any(block):
                     last_signal=last_read
             if 0 in ready:
@@ -657,7 +766,11 @@ def record(chat):
                 if k=="cancel":
                     return None
                 if k in ("enter","f8"):
+                    if waiting:
+                        raise Problem("Microphone not ready. Nothing sent.")
                     break
+        if sys.platform=="darwin" and proc.poll() is not None:
+            raise capture_error(proc)
         if len(data)<BPS//4 or not any(data):
             raise Problem("No microphone signal. Nothing sent.")
         return data
@@ -676,6 +789,8 @@ def play(data):
             if panel_state:
                 panel_state.check()
             now=time.monotonic()
+            if sys.platform=="darwin" and now-start>len(data)/BPS+5:
+                raise Problem("Replay timed out. Nothing sent.")
             if now>=tick:
                 playback_screen(now-start,len(data)/BPS)
                 tick=now+.2
@@ -734,7 +849,7 @@ def encode(pcm,compressed):
     else:
         # Keep even a very long message inside the local transport frame size.
         kind="ogg"
-        content=subprocess.run(["/usr/bin/ffmpeg","-nostdin","-v","error","-f","s16le",
+        content=subprocess.run([FFMPEG,"-nostdin","-v","error","-f","s16le",
                                 "-ar",str(RATE),"-ac","1","-i","pipe:0","-c:a","libopus",
                                 "-application","voip","-b:a","24k","-vbr","off",
                                 "-f","ogg","pipe:1"],input=pcm,stdout=subprocess.PIPE,
@@ -977,6 +1092,9 @@ if __name__=="__main__":
 ```python
 """Check the target setup without recording, playing audio or starting a turn."""
 import json
+import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -991,15 +1109,33 @@ def require(condition, message):
     if not condition:
         raise SystemExit(message)
 
-for cmd in (voice.TMUX,voice.CAPTURE[0],voice.PLAY[0],'/usr/bin/ps','/usr/bin/ffmpeg'):
-    require(Path(cmd).is_file(), 'Missing '+cmd)
-subprocess.run([voice.TMUX,'source-file','-n',str(voice.HERE/'tmux.conf')],check=True)
-sources=subprocess.check_output(['pactl','list','short','sources'],text=True)
-device=next(a.split('=',1)[1] for a in voice.CAPTURE if a.startswith('--device='))
-require(device in {s.split()[1] for s in sources.splitlines() if s.strip()},
-        'Configured microphone not found. Check pactl list short sources.')
-require(not device.endswith('.monitor'), 'Choose a microphone, not a playback monitor.')
-print('Capture source present:',device,'(check permission and real signal separately)')
+mac=sys.platform=="darwin"
+for cmd in (voice.TMUX,voice.CAPTURE[0],voice.PLAY[0],
+            "/bin/ps" if mac else "/usr/bin/ps", voice.FFMPEG if mac else "/usr/bin/ffmpeg"):
+    require(Path(cmd).is_file() and os.access(cmd,os.X_OK), 'Missing '+cmd)
+# Syntax checks, too, must use a private tmux server rather than the user's.
+with tempfile.TemporaryDirectory(prefix="voice-config-",dir="/tmp") as tmp:
+    subprocess.run([voice.TMUX,'-S',str(Path(tmp)/'check.sock'),'-f','/dev/null',
+                    'new-session','-d','sleep 5',';','source-file','-n',str(voice.HERE/'tmux.conf'),
+                    ';','kill-server'],check=True,
+                   env=dict(HOME=tmp,SHELL='/bin/sh',PATH='/usr/bin:/bin',TERM='xterm-256color'))
+if mac:
+    helper=str(voice.HERE/'macos_audio')
+    require(voice.CAPTURE==[helper,'record'] and voice.PLAY==[helper,'play'],
+            'Expected the installed local macOS audio helper.')
+    info=json.loads(subprocess.check_output([helper,'status'],timeout=8))
+    require(info.get('permission') in ('authorized','denied','restricted','notDetermined','unknown')
+            and type(info.get('input')) is bool and type(info.get('output')) is bool,
+            'Invalid audio status.')
+    print('macOS device presence (input, output):',info['input'],info['output'],
+          'Permission:',info['permission'],'(no capture or playback)')
+else:
+    sources=subprocess.check_output(['pactl','list','short','sources'],text=True)
+    device=next(a.split('=',1)[1] for a in voice.CAPTURE if a.startswith('--device='))
+    require(device in {s.split()[1] for s in sources.splitlines() if s.strip()},
+            'Configured microphone not found. Check pactl list short sources.')
+    require(not device.endswith('.monitor'), 'Choose a microphone, not a playback monitor.')
+    print('Capture source present:',device,'(check permission and real signal separately)')
 pcm=bytes(voice.BPS*92)
 require(voice.encode(pcm,True)['url'].startswith('data:audio/ogg;base64,T2dnUw'), 'Check ffmpeg and libopus.')
 print('92-second synthetic recording encoded locally.')
@@ -1032,7 +1168,18 @@ with patch.object(voice,"CLIP",4), patch.object(voice,"Client"), patch.object(vo
 with patch.object(voice,"transcribe",return_value="Only a preview"), patch.object(voice,"preview",return_value=False), patch.object(voice,"deliver") as send, patch.object(voice,"show"):
     require(not voice.submit("%1",None,dict(id="x",cwd="/tmp"),b"00"),"Preview cancel failed")
     send.assert_not_called()
-print("Ordered clips and preview cancellation verified.")
+with patch.object(voice,"CLIP",4), patch.object(voice,"Client"), patch.object(voice,"checked_chat"), \
+        patch.object(voice,"transcribe_clip",side_effect=["one",voice.Problem("Failed second clip")]) as clip, \
+        patch.object(voice,"preview") as preview, patch.object(voice,"deliver") as send, patch.object(voice,"show"):
+    try:
+        voice.submit("%1",None,dict(id="x",cwd="/tmp"),b"01234567")
+    except voice.Problem:
+        require(clip.call_count==2,"Expected one attempt per transcript clip.")
+    else:
+        raise SystemExit("Missing transcript clip accepted")
+    preview.assert_not_called()
+    send.assert_not_called()
+print("Ordered clips, failed second clip and preview cancellation verified.")
 
 # Each direct send encodes every clip in order before one delivery. A failed
 # conversion must never deliver just the first part of a long voice note.
@@ -1069,18 +1216,63 @@ with patch.object(voice,'Client') as client, patch.object(voice,'target',return_
     stub.call.assert_not_called()
 print('Changed pane prevented delivery.')
 
-with tempfile.TemporaryDirectory() as tmp:
-    subprocess.run(['codex','app-server','generate-json-schema','--experimental','--out',tmp],check=True)
-    schema=json.loads((Path(tmp)/'v2/TurnStartParams.json').read_text())
-    thread=json.loads((Path(tmp)/'v2/ThreadStartParams.json').read_text())
-    require('isolatedDynamicTools' in thread['properties'] and 'outputSchema' in schema['properties'],
-            'Update Codex for isolated transcription before enabling.')
-    variants=schema['definitions']['UserInput']['oneOf']
-    require(any('audio' in v.get('properties',{}).get('type',{}).get('enum',[]) and
-                any('url' in item.get('properties',{}) for item in v.get('anyOf',[])) for v in variants),
-            'Check the installed turn/start schema for audio URL input before enabling.')
+class Probe(voice.Client):
+    def call(self, method, params):
+        require(method in ('initialize','model/list','thread/loaded/list') or
+                (method=='thread/read' and params.get('includeTurns') is False),
+                'Only metadata requests are allowed on the shared server.')
+        result=super().call(method,params)
+        if method=='initialize':
+            self.agent=result.get('userAgent','')
+        return result
+
+
+def server_version(agent):
+    match=re.match(r'(?:voice_note|codex-tui)/(\d+\.\d+\.\d+)(?: |$)',agent)
+    return match.group(1) if match else None
+
+
+for name in ('codex-tui','voice_note'):
+    require(server_version(name+'/0.180.0 (Mac OS)')=='0.180.0','Unknown Codex server identity.')
+for agent in ('other/0.180.0','unrelated codex-tui/0.180.0','voice_note/0.180.0-beta','codex-tui/0.180'):
+    require(server_version(agent) is None,'Ambiguous server version accepted.')
+
+
+def schema_binary(agent):
+    cli=shutil.which('codex')
+    require(cli,'Add the installed Codex CLI to PATH.')
+    if not mac:
+        return Path(cli)
+    live=server_version(agent)
+    require(live,'Cannot identify the running Codex app-server version.')
+    choices=[]
+    # A managed daemon may be newer than the Homebrew client. Inspect the
+    # opened socket and accept packages only inside this user's release tree.
+    probe=subprocess.run([cli,'app-server','daemon','version'],stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL,timeout=10)
+    if probe.returncode==0:
+        info=json.loads(probe.stdout)
+        require(info.get('appServerVersion')==live and
+                Path(info['socketPath']).resolve()==voice.SOCKET.resolve(),
+                'Codex daemon version or socket changed during the check.')
+        if info.get('managedCodexVersion')==live and info.get('managedCodexPath'):
+            path=Path(info['managedCodexPath']).resolve(strict=True)
+            root=Path.home().resolve()/'.codex/packages/app-server-daemon/releases'
+            require(path.is_relative_to(root) and path.parts[-2:]==('bin','codex')
+                    and path.stat().st_uid==os.getuid() and not path.stat().st_mode & 0o022,
+                    'Unexpected managed Codex executable.')
+            choices.append(path)
+    choices.append(Path(cli))
+    for path in choices:
+        out=subprocess.check_output([path,'--version'],text=True,stderr=subprocess.DEVNULL,timeout=8)
+        if out.strip()=='codex-cli '+live:
+            return path
+    raise SystemExit('No installed CLI matches the running Codex server version.')
+
+
 require(voice.SOCKET.is_socket(),'Open the intended Codex chat and check the shared control socket.')
-with voice.Client() as client:
+with Probe() as client:
+    codex=schema_binary(client.agent)
     models={m['id'] for m in client.items('model/list') if 'audio' in m.get('inputModalities',[])}
     available=0
     for tid in client.items('thread/loaded/list'):
@@ -1090,6 +1282,19 @@ with voice.Client() as client:
             available+=1
     require(available,'No eligible chat. Check the intended chat and its model.')
 print('Compatible loaded chats:',available,'Check the intended destination in the panel.')
+
+with tempfile.TemporaryDirectory(prefix="voice-schema-",dir="/tmp") as tmp:
+    env=dict(HOME=tmp,CODEX_HOME=tmp,PATH=os.environ["PATH"])
+    subprocess.run([codex,'app-server','generate-json-schema','--experimental','--out',tmp],
+                   env=env,cwd=tmp,timeout=30,check=True,stderr=subprocess.DEVNULL)
+    schema=json.loads((Path(tmp)/'v2/TurnStartParams.json').read_text())
+    thread=json.loads((Path(tmp)/'v2/ThreadStartParams.json').read_text())
+    require('isolatedDynamicTools' in thread['properties'] and 'outputSchema' in schema['properties'],
+            'Update Codex for isolated transcription before enabling.')
+    variants=schema['definitions']['UserInput']['oneOf']
+    require(any('audio' in v.get('properties',{}).get('type',{}).get('enum',[]) and
+                any('url' in item.get('properties',{}) for item in v.get('anyOf',[])) for v in variants),
+            'Check the installed turn/start schema for audio URL input before enabling.')
 ```
 
 ### tests/meter_test.py
@@ -1174,8 +1379,8 @@ if __name__=='__main__':
 ```python
 import os,shutil,subprocess,sys,time,threading,json,base64,http.server,tempfile,contextlib
 from pathlib import Path
-base=Path(__file__).resolve().parents[2]
-sys.path.insert(0,str(base/'direct'))
+direct=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(direct))
 import voice
 class Mock(http.server.BaseHTTPRequestHandler):
     def log_message(self,*a):pass
@@ -1183,7 +1388,7 @@ class Mock(http.server.BaseHTTPRequestHandler):
         n=int(self.headers['Content-Length'])
         payload=self.rfile.read(n)
         if self.headers.get("Content-Encoding")=='zstd':
-            payload=subprocess.check_output(["zstd","-dc"],input=payload)
+            payload=subprocess.check_output([voice.homebrew('zstd') if sys.platform=='darwin' else 'zstd','-dc'],input=payload)
         obj=json.loads(payload)
         self.server.requests.append(obj)
         transcribing=any(v.get("type")=="input_audio" for x in obj["input"] for v in x.get("content",[]))
@@ -1201,16 +1406,19 @@ class Mock(http.server.BaseHTTPRequestHandler):
 def server():
     with tempfile.TemporaryDirectory(prefix="voice-test-",dir="/tmp") as temp:
         d=Path(temp)
-        srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),Mock)
-        srv.requests=[]
-        threading.Thread(target=srv.serve_forever,daemon=True).start()
-        home=Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex')
-        models=json.loads((home/'models_cache.json').read_text())['models']
-        model=next((m for m in models if 'audio' in m.get('input_modalities',[]) and m.get('slug')),None)
-        assert model, 'No audio model in local CLI cache. Check the signed-in CLI and its current catalogue.'
-        slug=model['slug']
         codex=shutil.which('codex')
         assert codex, 'Add the installed Codex CLI to PATH.'
+        env=dict(PATH='/usr/bin:/bin',HOME=temp,CODEX_HOME=temp,LANG='en_US.UTF-8' if sys.platform=='darwin' else 'C.UTF-8',NO_PROXY='127.0.0.1,localhost')
+        # Use only the bundled model metadata. Never copy live user config,
+        # sign-in data, chat records or cached server responses into the test.
+        catalog=subprocess.check_output([codex,'debug','models','--bundled'],cwd=d,env=env,
+                                        stderr=subprocess.DEVNULL,timeout=15)
+        models=json.loads(catalog)['models']
+        model=next((m for m in models if 'audio' in m.get('input_modalities',[]) and m.get('slug')),None)
+        assert model, 'No audio model in the bundled Codex catalogue.'
+        slug=model['slug']
+        srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),Mock)
+        srv.requests=[]
         model['supported_in_api']=True
         model['supports_websockets']=False
         (d/'catalog.json').write_text(json.dumps({"models":[model]}))
@@ -1228,7 +1436,7 @@ supports_websockets = false
         voice.SOCKET=d/'probe.sock'
         (d/'app-server-control').mkdir()
         (d/'app-server-control/app-server-control.sock').symlink_to(voice.SOCKET)
-        env=dict(PATH='/usr/bin:/bin',HOME=temp,CODEX_HOME=temp,LANG='C.UTF-8',NO_PROXY='127.0.0.1,localhost')
+        threading.Thread(target=srv.serve_forever,daemon=True).start()
         with open(d/'errors','wb') as err:
             child=subprocess.Popen([codex,'app-server','--listen','unix://'+str(voice.SOCKET)],env=env,cwd=d,stderr=err,stdout=subprocess.DEVNULL,stdin=subprocess.DEVNULL)
         try:
@@ -1238,13 +1446,11 @@ supports_websockets = false
             with voice.Client() as starter:
                 start=starter.call('thread/start',dict(cwd=temp,ephemeral=False,model=slug,modelProvider="loopback",approvalPolicy="never",sandbox="read-only"))
                 tid=start['thread']['id']
-                print('throwaway thread',start['modelProvider'],start['model'])
-                assert start['modelProvider']=='loopback'
-                print('supported?',[(m['id'],m.get("inputModalities")) for m in starter.items('model/list')][:2])
+                assert start['modelProvider']=='loopback' and start['model']==slug
+                assert any(m['id']==slug and 'audio' in m.get('inputModalities',[])
+                           for m in starter.items('model/list'))
+                print('Disposable loopback provider ready with audio support.')
                 yield temp,srv,starter,tid
-        except Exception:
-            print((d/'errors').read_text(errors='replace')[-500:])
-            raise
         finally:
             child.terminate()
             try:child.wait(timeout=4)
@@ -1252,11 +1458,20 @@ supports_websockets = false
             srv.shutdown();srv.server_close()
 
 def sample():
-    a=subprocess.check_output(['espeak-ng','-v','en-gb','-s','150','--stdout','Checking a test voice message for the terminal.'])
-    return subprocess.check_output(['ffmpeg','-nostdin','-v','error','-i','pipe:0','-ar','16000','-ac','1','-f','s16le','pipe:1'],input=a)
+    phrase='Checking a test voice message for the terminal.'
+    if sys.platform=='darwin':
+        with tempfile.TemporaryDirectory(prefix='voice-sample-',dir='/tmp') as tmp:
+            out=Path(tmp)/'sample.aiff'
+            subprocess.run(['/usr/bin/say','-r','150','-o',out,phrase],check=True,timeout=30)
+            a=out.read_bytes()
+    else:
+        a=subprocess.check_output(['espeak-ng','-v','en-gb','-s','150','--stdout',phrase])
+    pcm=subprocess.check_output([voice.FFMPEG,'-nostdin','-v','error','-i','pipe:0','-ar','16000','-ac','1','-f','s16le','pipe:1'],input=a)
+    assert voice.BPS//4<=len(pcm)<=9*voice.BPS and len(pcm)%2==0 and any(pcm)
+    return pcm
 
 def feed_long(paced):
-    """Replace parec in the disposable server only. No microphone access."""
+    """Replace the capture program in the disposable server only. No microphone access."""
     import hashlib
     block=voice.BPS//20
     cycle=Path("sample.raw").read_bytes().ljust(9*voice.BPS,b"\0")
@@ -1300,7 +1515,7 @@ def verify(srv,watch,expected):
         methods.add(method)
         if method=='turn/completed':
             print('other client saw turn',e['params']['turn']['status'],'user and reply events', 'item/completed' in methods)
-            if e['params']['turn']['status']!='completed':print(str(e['params']['turn'].get('error'))[:190])
+            assert e['params']['turn']['status']=='completed' and 'item/completed' in methods
             break
     assert len(srv.requests)==2
     first,second=srv.requests
@@ -1333,15 +1548,46 @@ elif __name__=='__main__':
 import os,termios,struct,subprocess,pathlib,sys,fcntl,time,select,re,pty,tempfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from trial import server,voice,sample,verify,verify_long,base
+from trial import server,voice,sample,verify,verify_long,direct
 if sys.argv[1:] not in ([],['--continuous'],['--accelerated']):
  raise SystemExit('Choose --continuous or --accelerated for an optional 31-minute test.')
 long_mode=sys.argv[1] if len(sys.argv)>1 else None
 with server() as (where,srv,watch,tid):
  D=Path(where)
  os.chdir(D)
- (D/'codex').symlink_to('/usr/bin/python3')
- (D/'pane.py').write_text("""import os,tty,re
+ # macOS reports the real executable rather than the name of a symlink
+ # to Python. Exercise the actual foreground-process guard on this tty.
+ if sys.platform=='darwin':
+  pane=r"""
+#include <termios.h>
+#include <stdio.h>
+int main(void) {
+    struct termios tty;
+    if (tcgetattr(0,&tty)) return 1;
+    cfmakeraw(&tty);
+    if (tcsetattr(0,TCSANOW,&tty)) return 1;
+    setbuf(stdout,NULL);
+    printf("\033[?1049h\033[?1002h\033[?1006h\033[?2004hready");
+    int position=0, c, button, x, y;
+    while ((c=getchar())!=EOF) {
+        int n=0;
+        if (c==27 && scanf("[<%d;%d;%dM%n",&button,&x,&y,&n)==3 && n && (button==64||button==65)) {
+            position+=button==64 ? 1 : -1;
+            printf("\033[2;1HChat position %d\033[K",position);
+        } else {
+            FILE *f=fopen("pane-input","ab");
+            if (!f) return 2;
+            fputc(c,f); fclose(f);
+        }
+    }
+}
+"""
+  subprocess.run(['/usr/bin/clang','-x','c','-','-o',D/'codex'],input=pane,text=True,check=True,
+                 env=dict(PATH='/usr/bin:/bin',HOME=where,TMPDIR=where),timeout=30)
+  chat=str(D/'codex')
+ else:
+  (D/'codex').symlink_to(sys.executable)
+  (D/'pane.py').write_text("""import os,tty,re
 tty.setraw(0)
 os.write(1,b'\\033[?1049h\\033[?1002h\\033[?1006h\\033[?2004hready')
 position=0
@@ -1355,19 +1601,24 @@ while True:
  if rest:
   with open("pane-input","ab") as f:f.write(rest)
 """)
+  chat=str(D/'codex')+' -I -B '+str(D/'pane.py')
  pcm=sample()
  (D/'sample.raw').write_bytes(pcm)
+ endpoint=voice.SOCKET.stat()
  (D/'test.py').write_text(f'''import sys,os
 from pathlib import Path
-sys.path.insert(0,{str(base/'direct')!r})
+sys.path.insert(0,{str(direct)!r})
 import voice
-D=Path(__file__).parent
+D=Path({str(D)!r})
+assert Path(__file__).resolve().parent==D.resolve() and D.parent==Path('/tmp') and D.name.startswith('voice-test-')
+assert Path(os.environ['TMUX'].split(',')[0]).samefile(D/'sock')
 voice.SOCKET=D/'probe.sock'
-assert str(voice.SOCKET).startswith('/tmp/voice-test-')
-voice.CAPTURE=['/usr/bin/python3','-c','import sys,time;sys.stdout.buffer.write(open(sys.argv[1],"rb").read());sys.stdout.buffer.flush();time.sleep(60)',str(D/'sample.raw')]
+endpoint=voice.SOCKET.stat()
+assert voice.SOCKET.is_socket() and (endpoint.st_dev,endpoint.st_ino)=={(endpoint.st_dev,endpoint.st_ino)!r}
+voice.CAPTURE=[sys.executable,'-I','-B','-c','import sys,time;sys.stdout.buffer.write(open(sys.argv[1],"rb").read());sys.stdout.buffer.flush();time.sleep(60)',str(D/'sample.raw')]
 if {long_mode!r}:
  import hashlib
- voice.CAPTURE=[sys.executable,'-I','-B',{str(base/'direct/tests/trial.py')!r},{long_mode!r}]
+ voice.CAPTURE=[sys.executable,'-I','-B',{str(direct/'tests/trial.py')!r},{long_mode!r}]
  record=voice.record
  def observe(*args):
   pcm=record(*args)
@@ -1375,21 +1626,21 @@ if {long_mode!r}:
   (D/'captured.sha').write_text(hashlib.sha256(pcm).hexdigest())
   return pcm
  voice.record=observe
-voice.PLAY=['/usr/bin/python3','-c','import sys;open(sys.argv[1],"wb").write(sys.stdin.buffer.read())',str(D/'replay.raw')]
+voice.PLAY=[sys.executable,'-I','-B','-c','import sys;open(sys.argv[1],"wb").write(sys.stdin.buffer.read())',str(D/'replay.raw')]
 voice.main()
 ''')
- conf=(base/'direct/tmux.conf').read_text()
+ conf=(direct/'tmux.conf').read_text()
  conf,n=re.subn(r'/[^\s";]*/direct/voice[.]py',str(D/'test.py'),conf)
  if n!=1 or 'voice.py' in conf:
   raise RuntimeError('Test requires an unambiguous replacement of the helper path.')
  (D/'test.conf').write_text(conf)
- env=dict(PATH='/usr/bin:/bin',HOME=str(D),TERM='xterm-256color',CODEX_HOME=str(D),LANG='C.UTF-8')
+ env=dict(PATH='/usr/bin:/bin',HOME=str(D),SHELL='/bin/sh',TERM='xterm-256color',CODEX_HOME=str(D),LANG='en_US.UTF-8' if sys.platform=='darwin' else 'C.UTF-8')
  mux=[voice.TMUX,'-S',str(D/'sock'),'-f',str(D/'test.conf')]
  def command(*argv):
   return subprocess.run(mux+list(argv),env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True).stdout.strip()
  master,slave=pty.openpty()
  fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',30,120,0,0))
- p=subprocess.Popen(mux+['new-session','-s','test','exec '+str(D/'codex')+' -I -B '+str(D/'pane.py')+' resume '+tid],stdin=slave,stdout=slave,stderr=slave,env=env,start_new_session=True)
+ p=subprocess.Popen(mux+['new-session','-s','test','exec '+chat+' resume '+tid],stdin=slave,stdout=slave,stderr=slave,env=env,start_new_session=True)
  buf=b""
  def read_for(t):
   global buf

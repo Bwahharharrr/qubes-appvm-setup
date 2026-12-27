@@ -1,7 +1,7 @@
 import os,shutil,subprocess,sys,time,threading,json,base64,http.server,tempfile,contextlib
 from pathlib import Path
-base=Path(__file__).resolve().parents[2]
-sys.path.insert(0,str(base/'direct'))
+direct=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(direct))
 import voice
 class Mock(http.server.BaseHTTPRequestHandler):
     def log_message(self,*a):pass
@@ -9,7 +9,7 @@ class Mock(http.server.BaseHTTPRequestHandler):
         n=int(self.headers['Content-Length'])
         payload=self.rfile.read(n)
         if self.headers.get("Content-Encoding")=='zstd':
-            payload=subprocess.check_output(["zstd","-dc"],input=payload)
+            payload=subprocess.check_output([voice.homebrew('zstd') if sys.platform=='darwin' else 'zstd','-dc'],input=payload)
         obj=json.loads(payload)
         self.server.requests.append(obj)
         transcribing=any(v.get("type")=="input_audio" for x in obj["input"] for v in x.get("content",[]))
@@ -27,16 +27,19 @@ class Mock(http.server.BaseHTTPRequestHandler):
 def server():
     with tempfile.TemporaryDirectory(prefix="voice-test-",dir="/tmp") as temp:
         d=Path(temp)
-        srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),Mock)
-        srv.requests=[]
-        threading.Thread(target=srv.serve_forever,daemon=True).start()
-        home=Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex')
-        models=json.loads((home/'models_cache.json').read_text())['models']
-        model=next((m for m in models if 'audio' in m.get('input_modalities',[]) and m.get('slug')),None)
-        assert model, 'No audio model in local CLI cache. Check the signed-in CLI and its current catalogue.'
-        slug=model['slug']
         codex=shutil.which('codex')
         assert codex, 'Add the installed Codex CLI to PATH.'
+        env=dict(PATH='/usr/bin:/bin',HOME=temp,CODEX_HOME=temp,LANG='en_US.UTF-8' if sys.platform=='darwin' else 'C.UTF-8',NO_PROXY='127.0.0.1,localhost')
+        # Use only the bundled model metadata. Never copy live user config,
+        # sign-in data, chat records or cached server responses into the test.
+        catalog=subprocess.check_output([codex,'debug','models','--bundled'],cwd=d,env=env,
+                                        stderr=subprocess.DEVNULL,timeout=15)
+        models=json.loads(catalog)['models']
+        model=next((m for m in models if 'audio' in m.get('input_modalities',[]) and m.get('slug')),None)
+        assert model, 'No audio model in the bundled Codex catalogue.'
+        slug=model['slug']
+        srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),Mock)
+        srv.requests=[]
         model['supported_in_api']=True
         model['supports_websockets']=False
         (d/'catalog.json').write_text(json.dumps({"models":[model]}))
@@ -54,7 +57,7 @@ supports_websockets = false
         voice.SOCKET=d/'probe.sock'
         (d/'app-server-control').mkdir()
         (d/'app-server-control/app-server-control.sock').symlink_to(voice.SOCKET)
-        env=dict(PATH='/usr/bin:/bin',HOME=temp,CODEX_HOME=temp,LANG='C.UTF-8',NO_PROXY='127.0.0.1,localhost')
+        threading.Thread(target=srv.serve_forever,daemon=True).start()
         with open(d/'errors','wb') as err:
             child=subprocess.Popen([codex,'app-server','--listen','unix://'+str(voice.SOCKET)],env=env,cwd=d,stderr=err,stdout=subprocess.DEVNULL,stdin=subprocess.DEVNULL)
         try:
@@ -64,13 +67,11 @@ supports_websockets = false
             with voice.Client() as starter:
                 start=starter.call('thread/start',dict(cwd=temp,ephemeral=False,model=slug,modelProvider="loopback",approvalPolicy="never",sandbox="read-only"))
                 tid=start['thread']['id']
-                print('throwaway thread',start['modelProvider'],start['model'])
-                assert start['modelProvider']=='loopback'
-                print('supported?',[(m['id'],m.get("inputModalities")) for m in starter.items('model/list')][:2])
+                assert start['modelProvider']=='loopback' and start['model']==slug
+                assert any(m['id']==slug and 'audio' in m.get('inputModalities',[])
+                           for m in starter.items('model/list'))
+                print('Disposable loopback provider ready with audio support.')
                 yield temp,srv,starter,tid
-        except Exception:
-            print((d/'errors').read_text(errors='replace')[-500:])
-            raise
         finally:
             child.terminate()
             try:child.wait(timeout=4)
@@ -78,11 +79,20 @@ supports_websockets = false
             srv.shutdown();srv.server_close()
 
 def sample():
-    a=subprocess.check_output(['espeak-ng','-v','en-gb','-s','150','--stdout','Checking a test voice message for the terminal.'])
-    return subprocess.check_output(['ffmpeg','-nostdin','-v','error','-i','pipe:0','-ar','16000','-ac','1','-f','s16le','pipe:1'],input=a)
+    phrase='Checking a test voice message for the terminal.'
+    if sys.platform=='darwin':
+        with tempfile.TemporaryDirectory(prefix='voice-sample-',dir='/tmp') as tmp:
+            out=Path(tmp)/'sample.aiff'
+            subprocess.run(['/usr/bin/say','-r','150','-o',out,phrase],check=True,timeout=30)
+            a=out.read_bytes()
+    else:
+        a=subprocess.check_output(['espeak-ng','-v','en-gb','-s','150','--stdout',phrase])
+    pcm=subprocess.check_output([voice.FFMPEG,'-nostdin','-v','error','-i','pipe:0','-ar','16000','-ac','1','-f','s16le','pipe:1'],input=a)
+    assert voice.BPS//4<=len(pcm)<=9*voice.BPS and len(pcm)%2==0 and any(pcm)
+    return pcm
 
 def feed_long(paced):
-    """Replace parec in the disposable server only. No microphone access."""
+    """Replace the capture program in the disposable server only. No microphone access."""
     import hashlib
     block=voice.BPS//20
     cycle=Path("sample.raw").read_bytes().ljust(9*voice.BPS,b"\0")
@@ -126,7 +136,7 @@ def verify(srv,watch,expected):
         methods.add(method)
         if method=='turn/completed':
             print('other client saw turn',e['params']['turn']['status'],'user and reply events', 'item/completed' in methods)
-            if e['params']['turn']['status']!='completed':print(str(e['params']['turn'].get('error'))[:190])
+            assert e['params']['turn']['status']=='completed' and 'item/completed' in methods
             break
     assert len(srv.requests)==2
     first,second=srv.requests

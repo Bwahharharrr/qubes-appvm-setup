@@ -25,13 +25,27 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from websockets.sync.client import unix_connect
 
-TMUX = "/usr/bin/tmux"
+
+def homebrew(name):
+    # Never search the invoking shell's PATH or working directory.
+    for root in ("/opt/homebrew/bin", "/usr/local/bin"):
+        path=Path(root)/name
+        if path.is_file() and os.access(path,os.X_OK):
+            return str(path)
+    raise FileNotFoundError(name)
+
+
+TMUX = homebrew("tmux") if sys.platform=="darwin" else "/usr/bin/tmux"
+FFMPEG = homebrew("ffmpeg") if sys.platform=="darwin" else "/usr/bin/ffmpeg"
 SOCKET = Path(os.environ.get("CODEX_HOME") or Path.home()/".codex")/"app-server-control/app-server-control.sock"
 CAPTURE = ["/usr/bin/parec", "--device=qubes-source", "--raw", "--rate=16000",
            "--format=s16le", "--channels=1", "--latency-msec=70",
            "--client-name=Codex voice note", "--stream-name=Manual voice message"]
 PLAY = ["/usr/bin/pacat","--playback","--raw","--rate=16000","--format=s16le",
         "--channels=1","--latency-msec=100","--client-name=Local voice replay"]
+if sys.platform=="darwin":
+    CAPTURE = [str(HERE/"macos_audio"), "record"]
+    PLAY = [str(HERE/"macos_audio"), "play"]
 RATE = 16000
 BPS = RATE*2
 LIMIT = 3600*BPS
@@ -117,11 +131,78 @@ class Panel:
 panel_state=None
 
 
+def _mac_hint(raw):
+    # KERN_PROCARGS2 contains argc, executable, padding, argv, then environment.
+    # Match whole argv entries only. Never display or log the buffer.
+    count=int.from_bytes(raw[:4],"little")
+    executable,_,tail=raw[4:].partition(b"\0")
+    if not 0<count<=len(raw) or executable.rsplit(b"/",1)[-1]!=b"codex":
+        raise Problem("Cannot verify Codex arguments. Nothing sent.")
+    args=tail.lstrip(b"\0").split(b"\0",count)
+    if len(args)!=count+1:
+        raise Problem("Cannot verify Codex arguments. Nothing sent.")
+    return next((arg.decode() for arg in args[:count] if re.fullmatch(rb"[0-9a-f-]{36}",arg)),None)
+
+
+def _mac_foreground(device,leader):
+    import ctypes as c
+    import stat
+
+    # sys/proc_info.h: PROC_PIDTBSDINFO. Unlike ps output, this includes both
+    # the controlling tty device number and microsecond process start time.
+    class BSDInfo(c.Structure):
+        _fields_=([(n,c.c_uint32) for n in
+                   "flags status xstatus pid ppid uid gid ruid rgid svuid svgid reserved".split()]
+                  +[("comm",c.c_char*16),("name",c.c_char*32)]
+                  +[(n,c.c_uint32) for n in "files pgid jobc tdev tpgid nice".split()]
+                  +[("seconds",c.c_uint64),("micros",c.c_uint64)])
+
+    lib=c.CDLL("/usr/lib/libSystem.B.dylib")
+    tty_info=os.stat(device,follow_symlinks=False)
+    refused="Codex is no longer in the foreground."
+    if not stat.S_ISCHR(tty_info.st_mode) or tty_info.st_uid!=os.getuid():
+        raise Problem(refused)
+
+    def info(pid):
+        data=BSDInfo()
+        if (not 0<pid<2**31 or
+                lib.proc_pidinfo(pid,3,0,c.byref(data),c.sizeof(data))!=c.sizeof(data)
+                or data.pid!=pid or data.uid!=os.getuid() or data.ruid!=os.getuid()
+                or data.tdev!=tty_info.st_rdev):
+            raise Problem(refused)
+        return data
+
+    def identity():
+        group=info(leader).tpgid
+        proc=info(group)
+        if proc.comm!=b"codex" or proc.pgid!=group or proc.tpgid!=group or not proc.seconds:
+            raise Problem(refused)
+        return str(group),(proc.seconds,proc.micros)
+
+    group,started=identity()
+    mib=(c.c_int*3)(1,49,int(group))  # CTL_KERN, KERN_PROCARGS2
+    buf=c.create_string_buffer(os.sysconf("SC_ARG_MAX"))
+    length=c.c_size_t(len(buf))
+    if lib.sysctl(mib,3,buf,c.byref(length),None,0)!=0:
+        raise Problem(refused)
+    hint=_mac_hint(buf[:length.value])
+    if identity()!=(group,started):
+        raise Problem(refused)
+    return group,started,hint
+
+
 def target(pane):
     if not re.fullmatch(r"%\d+",pane):
         raise Problem("No Codex pane. Nothing sent.")
-    view = subprocess.check_output([TMUX,"display-message","-p","-t",pane,
-        "#{pane_current_command}|#{pane_tty}|#{pane_in_mode}|#{pane_id}"],timeout=3,text=True).strip()
+    fmt="#{pane_current_command}|#{pane_tty}|#{pane_in_mode}|#{pane_id}"
+    if sys.platform=="darwin":
+        view=mux("display-message","-p","-t",pane,fmt+"|#{pane_pid}")
+        command,device,mode,actual,pid=view.split("|")
+        if (command!="codex" or actual!=pane or mode!="0" or not pid.isdecimal()
+                or not re.fullmatch(r"/dev/ttys[0-9]+",device)):
+            raise Problem("The original pane is no longer in Codex.")
+        return view,*_mac_foreground(device,int(pid))
+    view=mux("display-message","-p","-t",pane,fmt)
     program, device, mode, actual = view.split("|")
     if program!="codex" or actual!=pane or mode!="0" or not re.fullmatch(r"/dev/pts/\d+", device):
         raise Problem("The original pane is no longer in Codex.")
@@ -310,7 +391,10 @@ def meter(db,width):
 
 def recording_screen(chat,elapsed,db,no_signal):
     width,_=size()
-    note="No signal. Check the Qubes microphone." if no_signal else "Scroll over the chat above. Pauses are fine."
+    note="Scroll over the chat above. Pauses are fine."
+    if no_signal:
+        note=("No signal. Check the Mac input level." if sys.platform=="darwin"
+              else "No signal. Check the Qubes microphone.")
     if width<len(note):
         note="No mic signal" if no_signal else "Pauses are fine."
     panel("Recording",stamp(elapsed)+"   Mic on","To  "+label(chat),
@@ -418,11 +502,28 @@ def stop(proc):
             pipe.close()
 
 
+def capture_error(proc):
+    if sys.platform!="darwin":
+        return Problem("Microphone unavailable. Check the qube microphone.")
+    try:
+        code=proc.wait(timeout=.5)
+    except subprocess.TimeoutExpired:
+        code=None
+    if code==3:
+        return Problem("Microphone permission denied. Check Privacy & Security. Nothing sent.")
+    if code==4:
+        return Problem("Microphone permission timed out. Nothing sent.")
+    return Problem("Microphone unavailable. Nothing sent.")
+
+
 def record(chat):
     data=bytearray()
     proc=subprocess.Popen(CAPTURE,stdout=subprocess.PIPE,stdin=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL,bufsize=0)
     try:
+        waiting=sys.platform=="darwin"
+        if waiting:
+            show("Waiting for microphone","Allow access if prompted.","Speak when Recording starts","Esc   Cancel")
         start=time.monotonic()
         tick=start
         db=METER_FLOOR
@@ -431,20 +532,26 @@ def record(chat):
             if panel_state:
                 panel_state.check()
             now=time.monotonic()
+            if sys.platform=="darwin" and now-last_read>(4 if data else 35):
+                raise Problem("Microphone timed out. Nothing sent.")
             if now>=tick:
                 # Respond immediately to speech and decay smoothly through pauses.
                 current=signal_db(data) if now-last_read<.16 else METER_FLOOR
                 db=max(current,db-75*(now-last_tick))
-                recording_screen(chat,now-start,db,now-last_signal>4)
+                if not waiting:
+                    recording_screen(chat,now-start,db,now-last_signal>4)
                 last_tick=now
                 tick=now+METER_INTERVAL
             ready=select.select([0,proc.stdout],[],[],max(0,tick-time.monotonic()))[0]
             if proc.stdout in ready:
                 block=os.read(proc.stdout.fileno(),min(16384,LIMIT-len(data)))
                 if not block:
-                    raise Problem("Microphone unavailable. Check the qube microphone.")
+                    raise capture_error(proc)
                 data.extend(block)
                 last_read=time.monotonic()
+                if waiting:
+                    waiting=False
+                    start=tick=last_signal=last_read
                 if any(block):
                     last_signal=last_read
             if 0 in ready:
@@ -452,7 +559,11 @@ def record(chat):
                 if k=="cancel":
                     return None
                 if k in ("enter","f8"):
+                    if waiting:
+                        raise Problem("Microphone not ready. Nothing sent.")
                     break
+        if sys.platform=="darwin" and proc.poll() is not None:
+            raise capture_error(proc)
         if len(data)<BPS//4 or not any(data):
             raise Problem("No microphone signal. Nothing sent.")
         return data
@@ -471,6 +582,8 @@ def play(data):
             if panel_state:
                 panel_state.check()
             now=time.monotonic()
+            if sys.platform=="darwin" and now-start>len(data)/BPS+5:
+                raise Problem("Replay timed out. Nothing sent.")
             if now>=tick:
                 playback_screen(now-start,len(data)/BPS)
                 tick=now+.2
@@ -529,7 +642,7 @@ def encode(pcm,compressed):
     else:
         # Keep even a very long message inside the local transport frame size.
         kind="ogg"
-        content=subprocess.run(["/usr/bin/ffmpeg","-nostdin","-v","error","-f","s16le",
+        content=subprocess.run([FFMPEG,"-nostdin","-v","error","-f","s16le",
                                 "-ar",str(RATE),"-ac","1","-i","pipe:0","-c:a","libopus",
                                 "-application","voip","-b:a","24k","-vbr","off",
                                 "-f","ogg","pipe:1"],input=pcm,stdout=subprocess.PIPE,

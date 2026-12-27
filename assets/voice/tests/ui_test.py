@@ -1,15 +1,46 @@
 import os,termios,struct,subprocess,pathlib,sys,fcntl,time,select,re,pty,tempfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from trial import server,voice,sample,verify,verify_long,base
+from trial import server,voice,sample,verify,verify_long,direct
 if sys.argv[1:] not in ([],['--continuous'],['--accelerated']):
  raise SystemExit('Choose --continuous or --accelerated for an optional 31-minute test.')
 long_mode=sys.argv[1] if len(sys.argv)>1 else None
 with server() as (where,srv,watch,tid):
  D=Path(where)
  os.chdir(D)
- (D/'codex').symlink_to('/usr/bin/python3')
- (D/'pane.py').write_text("""import os,tty,re
+ # macOS reports the real executable rather than the name of a symlink
+ # to Python. Exercise the actual foreground-process guard on this tty.
+ if sys.platform=='darwin':
+  pane=r"""
+#include <termios.h>
+#include <stdio.h>
+int main(void) {
+    struct termios tty;
+    if (tcgetattr(0,&tty)) return 1;
+    cfmakeraw(&tty);
+    if (tcsetattr(0,TCSANOW,&tty)) return 1;
+    setbuf(stdout,NULL);
+    printf("\033[?1049h\033[?1002h\033[?1006h\033[?2004hready");
+    int position=0, c, button, x, y;
+    while ((c=getchar())!=EOF) {
+        int n=0;
+        if (c==27 && scanf("[<%d;%d;%dM%n",&button,&x,&y,&n)==3 && n && (button==64||button==65)) {
+            position+=button==64 ? 1 : -1;
+            printf("\033[2;1HChat position %d\033[K",position);
+        } else {
+            FILE *f=fopen("pane-input","ab");
+            if (!f) return 2;
+            fputc(c,f); fclose(f);
+        }
+    }
+}
+"""
+  subprocess.run(['/usr/bin/clang','-x','c','-','-o',D/'codex'],input=pane,text=True,check=True,
+                 env=dict(PATH='/usr/bin:/bin',HOME=where,TMPDIR=where),timeout=30)
+  chat=str(D/'codex')
+ else:
+  (D/'codex').symlink_to(sys.executable)
+  (D/'pane.py').write_text("""import os,tty,re
 tty.setraw(0)
 os.write(1,b'\\033[?1049h\\033[?1002h\\033[?1006h\\033[?2004hready')
 position=0
@@ -23,19 +54,24 @@ while True:
  if rest:
   with open("pane-input","ab") as f:f.write(rest)
 """)
+  chat=str(D/'codex')+' -I -B '+str(D/'pane.py')
  pcm=sample()
  (D/'sample.raw').write_bytes(pcm)
+ endpoint=voice.SOCKET.stat()
  (D/'test.py').write_text(f'''import sys,os
 from pathlib import Path
-sys.path.insert(0,{str(base/'direct')!r})
+sys.path.insert(0,{str(direct)!r})
 import voice
-D=Path(__file__).parent
+D=Path({str(D)!r})
+assert Path(__file__).resolve().parent==D.resolve() and D.parent==Path('/tmp') and D.name.startswith('voice-test-')
+assert Path(os.environ['TMUX'].split(',')[0]).samefile(D/'sock')
 voice.SOCKET=D/'probe.sock'
-assert str(voice.SOCKET).startswith('/tmp/voice-test-')
-voice.CAPTURE=['/usr/bin/python3','-c','import sys,time;sys.stdout.buffer.write(open(sys.argv[1],"rb").read());sys.stdout.buffer.flush();time.sleep(60)',str(D/'sample.raw')]
+endpoint=voice.SOCKET.stat()
+assert voice.SOCKET.is_socket() and (endpoint.st_dev,endpoint.st_ino)=={(endpoint.st_dev,endpoint.st_ino)!r}
+voice.CAPTURE=[sys.executable,'-I','-B','-c','import sys,time;sys.stdout.buffer.write(open(sys.argv[1],"rb").read());sys.stdout.buffer.flush();time.sleep(60)',str(D/'sample.raw')]
 if {long_mode!r}:
  import hashlib
- voice.CAPTURE=[sys.executable,'-I','-B',{str(base/'direct/tests/trial.py')!r},{long_mode!r}]
+ voice.CAPTURE=[sys.executable,'-I','-B',{str(direct/'tests/trial.py')!r},{long_mode!r}]
  record=voice.record
  def observe(*args):
   pcm=record(*args)
@@ -43,21 +79,21 @@ if {long_mode!r}:
   (D/'captured.sha').write_text(hashlib.sha256(pcm).hexdigest())
   return pcm
  voice.record=observe
-voice.PLAY=['/usr/bin/python3','-c','import sys;open(sys.argv[1],"wb").write(sys.stdin.buffer.read())',str(D/'replay.raw')]
+voice.PLAY=[sys.executable,'-I','-B','-c','import sys;open(sys.argv[1],"wb").write(sys.stdin.buffer.read())',str(D/'replay.raw')]
 voice.main()
 ''')
- conf=(base/'direct/tmux.conf').read_text()
+ conf=(direct/'tmux.conf').read_text()
  conf,n=re.subn(r'/[^\s";]*/direct/voice[.]py',str(D/'test.py'),conf)
  if n!=1 or 'voice.py' in conf:
   raise RuntimeError('Test requires an unambiguous replacement of the helper path.')
  (D/'test.conf').write_text(conf)
- env=dict(PATH='/usr/bin:/bin',HOME=str(D),TERM='xterm-256color',CODEX_HOME=str(D),LANG='C.UTF-8')
+ env=dict(PATH='/usr/bin:/bin',HOME=str(D),SHELL='/bin/sh',TERM='xterm-256color',CODEX_HOME=str(D),LANG='en_US.UTF-8' if sys.platform=='darwin' else 'C.UTF-8')
  mux=[voice.TMUX,'-S',str(D/'sock'),'-f',str(D/'test.conf')]
  def command(*argv):
   return subprocess.run(mux+list(argv),env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True).stdout.strip()
  master,slave=pty.openpty()
  fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',30,120,0,0))
- p=subprocess.Popen(mux+['new-session','-s','test','exec '+str(D/'codex')+' -I -B '+str(D/'pane.py')+' resume '+tid],stdin=slave,stdout=slave,stderr=slave,env=env,start_new_session=True)
+ p=subprocess.Popen(mux+['new-session','-s','test','exec '+chat+' resume '+tid],stdin=slave,stdout=slave,stderr=slave,env=env,start_new_session=True)
  buf=b""
  def read_for(t):
   global buf

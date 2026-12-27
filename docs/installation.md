@@ -1,5 +1,7 @@
 # Installation and verification
 
+**On macOS** use the [Mac instructions](macos.md) for installation, live activation, verification and rollback. The following system packages and workspace steps apply to a Qubes AppVM.
+
 ## Target
 
 The reference environment is a persistent Fedora 41 Qubes AppVM on X11 with XFCE Terminal, Bash, tmux 3.5a, Python 3.13, PulseAudio-compatible Qubes devices and Codex CLI 0.180.0. Other versions need their own checks. Use the real XFCE desktop session. The tools expect Linux `/proc` and the standard Qubes home layout. Neither a dom0 service nor a global clipboard synchroniser is installed.
@@ -84,6 +86,8 @@ tmux rename-session -t '=OLD' main
 After about ten seconds, run `~/.local/bin/qubes-workspace status` and check for a recent good snapshot. If you prefer a separate workspace, leave the existing session alone and open a new terminal to start `main`.
 
 ## Verify the F8 recorder
+
+For a Mac, follow [the macOS verification steps](macos.md#verify-the-recorder). They use the same pane, scrolling and send checks with native audio and a separate installation test.
 
 Use this checklist for a new AppVM and after every update. Run commands inside the target AppVM as its normal desktop user. The repository includes the recorder and binding. The installer renders them for this user's home directory, programs and microphone. Use the standalone transfer guide only when the repository is unavailable.
 

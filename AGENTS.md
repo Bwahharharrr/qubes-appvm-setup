@@ -1,5 +1,9 @@
 # Installing this AppVM profile
 
+**On macOS**, follow [F8 for Codex on Mac](docs/macos.md) and its [verification checklist](docs/macos.md#verify-the-recorder). Install only the recorder with the regular user’s `./setup` commands. Preserve the existing terminal, Codex sign-in, shell, tmux sessions, clipboard and permission settings. Use isolated servers for synthetic tests. The user controls microphone access, replay of real speech and any live submission. Keep the six shared files in the standalone Qubes guide in sync. The native audio helper builds from the checkout. Skip the AppVM desktop, workspace saver and TemplateVM steps on a Mac.
+
+## Linux AppVM
+
 The goal is a working user environment, with the current user's other customisations intact. Run inside the target Linux AppVM as the ordinary user. Keep dom0 and other qubes outside the installation.
 
 **For every F8 install or upgrade, use [Verify the F8 recorder](docs/installation.md#verify-the-f8-recorder).** Use the installer and the checked-in files. Never reimplement recording from memory, run a second dictation tool or bind a popup. The recorder belongs in a six or seven row split below Codex. The chat must scroll in both directions while the recorder keeps keyboard focus. This applies during recording and review.

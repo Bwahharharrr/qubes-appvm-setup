@@ -2,10 +2,22 @@
 """Run the packaged UI against local test data and a disposable endpoint."""
 
 import argparse
+import os
+import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+mac = sys.platform == "darwin"
+if mac:
+    python = next((path for path in ("/opt/homebrew/bin/python3", "/usr/local/bin/python3")
+                   if os.access(path, os.X_OK)), None)
+    if python is None:
+        raise SystemExit("Homebrew Python 3 is required for the installed recorder.")
+    if not os.path.samefile(sys.executable, python):
+        os.execv(python, [python, "-I", "-B", *sys.argv])
 
 parser = argparse.ArgumentParser(description=__doc__)
 extra = parser.add_mutually_exclusive_group()
@@ -29,15 +41,19 @@ with tempfile.TemporaryDirectory(prefix="qubes-voice-") as temp:
     direct = Path(temp) / "direct"
     shutil.copytree(ROOT / "assets/voice", direct)
     (direct / "lib").symlink_to(installed / "lib", target_is_directory=True)
-    for name in ("voice.py", "tmux.conf"):
+    files = ["voice.py", "tmux.conf"]
+    if mac:
+        files.append("macos_audio")
+    for name in files:
         shutil.copy2(installed / name, direct / name)
-    for test in ("meter_test.py", "check.py", "ui_test.py"):
-        subprocess.run(
-            ["/usr/bin/python3", "-I", "-B", "-u", str(direct / "tests" / test)], check=True
-        )
+    tests = direct / "tests"
+    python = [sys.executable, "-I", "-B", "-u"]
+    subprocess.run([*python, str(tests / "meter_test.py")], check=True)
+    # Use the very same CLI that passed the shared-server schema check.
+    checked = runpy.run_path(str(tests / "check.py"))
+    env = dict(os.environ, PATH=str(checked["codex"].parent) + os.pathsep + os.environ["PATH"])
+    ui = [*python, str(tests / "ui_test.py")]
+    subprocess.run(ui, env=env, check=True)
     if args.continuous or args.accelerated:
         mode = "--continuous" if args.continuous else "--accelerated"
-        subprocess.run(
-            ["/usr/bin/python3", "-I", "-B", "-u", str(direct / "tests/ui_test.py"), mode],
-            check=True,
-        )
+        subprocess.run([*ui, mode], env=env, check=True)

@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Check, install or roll back one user's Qubes terminal and Codex setup."""
+"""Manage one user's Qubes terminal setup, or just the F8 recorder on macOS."""
 
 import argparse
 import hashlib
@@ -22,6 +22,8 @@ ASSETS = ROOT / "assets"
 BASE = HOME / ".config/qubes-vm-setup"
 VOICE = HOME / ".local/opt/codex-dictation/direct"
 BACKUPS = HOME / ".local/state/qubes-vm-setup/backups"
+if sys.platform == "darwin":
+    BACKUPS /= "macos"  # Never roll back a Linux profile on the Mac.
 WORKSPACE = HOME / ".local/bin/qubes-workspace"
 BASH = HOME / ".bashrc.d/tmux.bash"
 DESKTOP = HOME / ".config/autostart/tmux.desktop"
@@ -48,7 +50,7 @@ def ok(*args):
 
 def validate_host():
     if os.geteuid() == 0 or HOME == Path("/root"):
-        raise SystemExit("Run as the regular user in an AppVM.")
+        raise SystemExit("Run as the regular user.")
     if not re.fullmatch(r"/[a-zA-Z0-9_./-]+", str(HOME)):
         raise SystemExit("Adapt tmux quoting for this home path before installing.")
     if not (ASSETS / "voice/voice.py").is_file():
@@ -218,14 +220,18 @@ def plan(settings):
     return files
 
 
-def dependency():
-    lib = VOICE / "lib"
+def dependency_ready(lib):
     probe = (
         "import sys;sys.path.insert(0,sys.argv[1]);import websockets;"
         "from websockets.sync.client import unix_connect;"
         "assert websockets.__version__=='16.1.1' and websockets.__file__.startswith(sys.argv[1]+'/')"
     )
-    if ok(PYTHON, "-I", "-B", "-c", probe, str(lib)):
+    return ok(PYTHON, "-I", "-B", "-c", probe, str(lib))
+
+
+def dependency():
+    lib = VOICE / "lib"
+    if dependency_ready(lib):
         return
     if lib.exists() or lib.is_symlink():
         raise SystemExit("Existing voice/lib differs. Review and move it aside before installing.")
@@ -233,8 +239,10 @@ def dependency():
     with tempfile.TemporaryDirectory(dir=VOICE) as temp:
         run(
             PYTHON,
+            *(("-I", "-B") if sys.platform == "darwin" else ()),
             "-m",
             "pip",
+            *(("--isolated",) if sys.platform == "darwin" else ()),
             "install",
             "--disable-pip-version-check",
             "--only-binary=:all:",
@@ -244,7 +252,7 @@ def dependency():
             "websockets==16.1.1",
             check=True,
         )
-        if not ok(PYTHON, "-I", "-B", "-c", probe, temp + "/lib"):
+        if not dependency_ready(temp + "/lib"):
             raise RuntimeError("The installed websockets module failed its import check.")
         os.replace(temp + "/lib", lib)
 
@@ -276,13 +284,13 @@ def last_installed(path):
     return None
 
 
-def backup(changes):
+def backup(changes, **metadata):
     folder = BACKUPS / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     folder.mkdir(parents=True, mode=0o700)
-    manifest = {"previous": read(BACKUPS / "latest").strip(), "items": {}}
+    manifest = {"previous": read(BACKUPS / "latest").strip(), "items": {}, **metadata}
     for i, (path, (text, _mode)) in enumerate(changes.items()):
         key = str(path.relative_to(HOME))
-        item = {"after": digest(text.encode())}
+        item = {"after": digest(text if isinstance(text, bytes) else text.encode())}
         if path.exists():
             item["saved"] = str(i)
             item["mode"] = path.stat().st_mode & 0o777
@@ -308,7 +316,8 @@ def undo(folder, partial=False):
             path.unlink(missing_ok=True)
     if not partial:
         atomic(BACKUPS / "latest", record["previous"].encode(), 0o600)
-    print("Configuration files restored. Existing tmux clients keep their settings until restart.")
+    if sys.platform != "darwin":
+        print("Configuration files restored. Existing tmux clients keep their settings until restart.")
 
 
 def retire_previous_saver(tmux):
@@ -553,6 +562,12 @@ def check(args):
 
 def main():
     validate_host()
+    if sys.platform == "darwin":
+        # Apple's /usr/bin/python3 can be older than the recorder requires.
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(ASSETS))
+        import macos_setup
+        macos_setup.select_python(sys.modules[__name__])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "action", choices=("doctor", "install", "check", "rollback"), nargs="?", default="check"
@@ -569,7 +584,11 @@ def main():
     args = parser.parse_args()
     if args.action != "install" and (args.dry_run or args.replace or args.install_codex):
         parser.error("--dry-run, --replace and --install-codex apply only to install")
-    if args.action == "doctor":
+    if sys.platform == "darwin":
+        if args.start_dir is not None or args.mic is not None or args.install_codex:
+            parser.error("macOS installs F8 only. --start-dir, --mic and --install-codex require an AppVM.")
+        macos_setup.main(sys.modules[__name__], args)
+    elif args.action == "doctor":
         sys.exit(0 if doctor() else 1)
     elif args.action == "rollback":
         if not pointer():
