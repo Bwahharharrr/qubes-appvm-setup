@@ -103,7 +103,7 @@ voice.main()
     buf+=os.read(master,65536)
  def text():
   return re.sub(rb'\x1b\[[\d;?]*[A-Za-z~]|[\x00-\x1f\x7f-\xff]',b'',buf).decode('ascii','replace')
- def wait(s,timeout=6):
+ def wait(s,timeout=20):
   global buf
   end=time.monotonic()+timeout
   while time.monotonic()<end:
@@ -115,6 +115,14 @@ voice.main()
     buf=b''
     return
   raise AssertionError((s,text()[-500:]))
+ def wait_layout(fmt,expected):
+  # A panel exits asynchronously, then tmux can restore the original zoom.
+  end=time.monotonic()+8
+  while True:
+   actual=command('display','-p',fmt)
+   if actual==expected:return
+   assert time.monotonic()<end,(actual,expected)
+   read_for(.1)
  def key(k=b"\x1b[19~"):
   global buf
   buf=b""
@@ -179,7 +187,7 @@ voice.main()
   assert command('display','-p','#{window_layout}')==layout
   assert not (D/'pane-input').exists() and not command('list-buffers')
  try:
-  read_for(1.0)
+  wait('ready')
   assert command('display','-p','#{pane_current_command}')=='codex'
   layout=command('display','-p','#{window_layout}')
   if long_mode:
@@ -192,7 +200,7 @@ voice.main()
   read_for(1.15)
   assert len(srv.requests)==0
   key(b'\x1b')
-  read_for(1.15)
+  wait_layout('#{window_layout}',layout)
   assert len(srv.requests)==0
   assert command('display','-p','#{window_layout}')==layout
   assert command('display','-p','#{pane_id}')=='%0'
@@ -208,7 +216,7 @@ voice.main()
   menu=command('capture-pane','-p')
   assert all(label in menu for label in ('Play','Discard','Send transcript','Audio + transcript','Audio only')),menu
   key(b'\x1b')
-  read_for(1.15)
+  wait_layout('#{window_panes}','1')
   command('resize-window','-A')
   assert command('display','-p','#{window_layout}')==layout
   print('At 32x12 all five choices fit below a scrollable chat during review')
@@ -222,8 +230,7 @@ voice.main()
   wait('Stop and review')
   scroll()
   key(b'\x1b')
-  read_for(1.15)
-  assert command('display','-p',fmt)==zoomed
+  wait_layout(fmt,zoomed)
   command('kill-pane','-t',side)
   print('A zoomed Codex pane regains its original layout, zoom and focus')
   key()
@@ -241,7 +248,7 @@ voice.main()
   assert (D/'replay.raw').read_bytes()==pcm and not srv.requests
   print('F8 to stop, local replay intact, no request')
   key(b'\x1b')
-  read_for(.7)
+  wait_layout('#{window_layout}',layout)
   assert not srv.requests
   key()
   wait('Stop and review')
@@ -259,7 +266,7 @@ voice.main()
   assert len(srv.requests)==2
   assert not (D/'pane-input').exists() and not command('list-buffers')
   print('Explicit second Enter delivers only the displayed transcript, no tmux buffers, no composer keystrokes')
-  read_for(.95)
+  wait_layout('#{window_layout}',layout)
   key()
   wait('Stop and review')
   read_for(.72)
@@ -279,7 +286,7 @@ voice.main()
   assert record.get('text',{}).get('format',{}).get('type')!='json_schema'
   assert not (D/'pane-input').exists() and not command('list-buffers')
   print('D sends audio once directly to the working chat with an in-chat transcript request.')
-  read_for(.8)
+  wait_layout('#{window_layout}',layout)
   key()
   wait('Stop and review')
   read_for(.8)
@@ -300,8 +307,84 @@ voice.main()
   assert voice.encode(pcm,False)['url'] in json.dumps(last)
   assert not (D/'pane-input').exists() and not command('list-buffers')
   print('A during recording did nothing. A at review sent one message with duration and audio only.')
+
+  # Two windows, one project. Open the second Codex without a resume ID.
+  # Neither the second window nor its recorder can access the real server.
+  import hashlib
+  model=watch.read(tid)['model']
+  other=watch.call('thread/start',dict(cwd=where,ephemeral=False,model=model,modelProvider='loopback',
+                                        approvalPolicy='never',sandbox='read-only'))['thread']['id']
+  for cid,name in ((tid,'Notes'),(other,'Notes today')):
+   watch.call('thread/name/set',dict(threadId=cid,name=name))
+  command('select-pane','-t','%0','-T','Notes | '+D.name)
+  buf=b''
+  new=command('new-window','-P','-F','#{pane_id}','exec '+chat)
+  assert re.fullmatch(r'%\d+',new) and new!='%0'
+  wait('ready')
+  command('select-pane','-t',new,'-T','Unknown title')
+  key()
+  wait('No unique pane match')
+  key(b'\r')
+  read_for(.6)
+  assert 'No unique pane match' in command('capture-pane','-p')
+  key(b'\x1b')
+  wait_layout('#{window_panes}','1')
+  assert command('display','-p','#{pane_id}')==new and len(srv.requests)==4
+  # A unique legacy title should also work immediately.
+  command('select-pane','-t',new,'-T','⠋ Notes today | '+D.name)
   key()
   wait('Stop and review')
+  assert 'Notes today' in command('capture-pane','-p')
+  key(b'\x1b')
+  wait_layout('#{window_panes}','1')
+  watch.call('thread/name/set',dict(threadId=other,name='Notes'))
+  def tagged(cid):
+   return 'Notes | '+D.name+' | '+cid[:29]+'...'
+  command('select-pane','-t','%0','-T',tagged(tid))
+  command('select-pane','-t',new,'-T',tagged(other))
+  key()
+  wait('Stop and review')
+  assert other[-8:] in command('capture-pane','-p')
+  read_for(.8)
+  key(b'\r')
+  wait('Confirm and send')
+  assert other[-8:] in command('capture-pane','-p')
+  # Simulate /resume in the original process during review. Same name,
+  # directory and model. Delivery must be blocked before a provider call.
+  command('select-pane','-t',new,'-T',tagged(tid))
+  read_for(.8)
+  key(b'a')
+  wait('The target changed')
+  key(b'\x1b')
+  wait_layout('#{window_panes}','1')
+  assert len(srv.requests)==4
+  command('select-pane','-t',new,'-T',tagged(other))
+  key()
+  wait('Stop and review')
+  read_for(.8)
+  key(b'\r')
+  wait('Confirm and send')
+  assert other[-8:] in command('capture-pane','-p')
+  read_for(.6)
+  key(b'a')
+  wait('received your audio',timeout=12)
+  read_for(1.2)
+  assert len(srv.requests)==5 and not (D/'pane-input').exists()
+  turns=watch.call('thread/read',dict(threadId=other,includeTurns=True))['thread']['turns']
+  assert len(turns)==1 and any(item['type']=='userMessage' for item in turns[0]['items'])
+  path=D/'.local/state/codex-dictation/events.jsonl'
+  events=[json.loads(line) for line in path.read_text().splitlines()]
+  latest=[r for r in events if r['pid']==events[-1]['pid']]
+  assert [r['event'] for r in latest]==['opened','selected','review','confirmed','sending','accepted']
+  assert latest[1]['route']=='id' and latest[3]['mode']=='a'
+  assert latest[-1]['pane']==new and latest[-1]['destination']==hashlib.sha256(other.encode()).hexdigest()[:12]
+  assert all(s not in path.read_text() for s in (tid,other,'Notes','Checking a test','data:audio',where))
+  print('Same names in two windows. F8 followed the pane ID, blocked a chat switch and sent only to the second chat.')
+  command('kill-window','-t',new)
+  assert command('display','-p','#{pane_id}')=='%0'
+  key()
+  wait('Stop and review')
+  assert tid[-8:] in command('capture-pane','-p')
   assert command('display','-p','#{window_panes}')=='2'
   recorder=command('display','-p','#{pane_id}')
   assert recorder.startswith('%') and recorder!='%0'
@@ -323,7 +406,7 @@ voice.main()
    time.sleep(.1)
   assert command('display','-p','#{window_panes}')=='1'
   assert command('display','-p','#{window_layout}')==layout
-  assert len(srv.requests)==4 and not (D/'pane-input').exists()
+  assert len(srv.requests)==5 and not (D/'pane-input').exists()
   print('F8 refocuses a single recorder. Detach discards unconfirmed audio and restores the layout.')
  finally:
   command('kill-server')

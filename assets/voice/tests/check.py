@@ -124,6 +124,107 @@ with patch.object(voice,'Client') as client, patch.object(voice,'target',return_
     stub.call.assert_not_called()
 print('Changed pane prevented delivery.')
 
+# Never let a missing or stale startup ID pick the first loaded chat.
+first=dict(id='first',name='Notes',cwd='/tmp/shared',canAcceptDirectInput=True)
+second=dict(first,id='second',name='Notes today')
+for order in ([first,second],[second,first]):
+    for title in ('Notes today','⠼ Notes today | shared','Notes today | shared',
+                  '[ ! ] Action Required | Notes today | shared','[ . ] Action Required | Notes today | shared'):
+        require(order[voice.preferred_chat(order,title)]==second,'Incorrect pane match')
+    for title in ('','Notes tod','shared','Notes today | another'):
+        require(voice.preferred_chat(order,title) is None,'Guessed a chat from a partial title')
+with patch.object(voice,'Client') as client,patch.object(voice,'show'), \
+        patch.object(voice,'pane_title',return_value='Notes | shared') as title:
+    stub=client.return_value.__enter__.return_value
+    chats={'first':first,'second':dict(second,name='Notes')}
+    stub.items.return_value=list(chats)
+    stub.read.side_effect=chats.get
+    stub.confirm.side_effect=lambda tid:chats[tid].copy()
+    with patch.object(voice,'key',side_effect=['enter','cancel']):
+        require(voice.choose('first','%1') is None,'Ambiguous default accepted')
+        stub.confirm.assert_not_called()
+    with patch.object(voice,'key',side_effect=['p','enter']):
+        require(voice.choose(None,'%1')['id']=='second','Explicit selection failed')
+    chats['second']=second
+    title.return_value='⠋ Notes today | shared'
+    with patch.object(voice,'key',side_effect=AssertionError("Unexpected chat picker")):
+        picked=voice.choose('first','%1')
+    require(picked['id']=='second','Startup ID overrode current pane')
+    with patch.object(voice,'target',return_value='original'):
+        for activity in ('⠼ ','[ ! ] Action Required | ','[ . ] Action Required | ',''):
+            title.return_value=activity+'Notes today | shared'
+            voice.checked_chat(stub,'%1','original',picked)
+        title.return_value='⠼ Notes | shared'
+        try:
+            voice.deliver('%1','original',picked,[],lambda *_:None)
+        except voice.Problem:
+            pass
+        else:
+            raise SystemExit('Chat switch in the same Codex process was missed')
+        stub.call.assert_not_called()
+print('Matched the current chat in both orders. Ambiguous and changed titles are guarded.')
+
+# Codex uses a 32-character terminal title field for thread-id. The ID
+# distinguishes even windows with the very same title, project and model.
+one='019abcde-1234-7400-8765-a1111abcdef1'
+two='019abcde-1234-7400-8765-b2222abcdef2'
+def tagged(tid):
+    return '⠋ Notes | shared | '+tid[:29]+'...'
+
+with patch.object(voice,'Client') as client,patch.object(voice,'pane_title') as title, \
+        patch.object(voice,'target',return_value='original'), \
+        patch.object(voice,'key',side_effect=AssertionError('Unexpected chat picker')):
+    stub=client.return_value.__enter__.return_value
+    stub.confirm.side_effect=lambda tid:dict(first,id=tid)
+    for order in ([one,two],[two,one]):
+        stub.items.return_value=order
+        for text in (tagged(two),two,'Notes | shared | '+two):
+            title.return_value=text
+            chosen=voice.choose(one,'%1')
+            require(chosen['id']==two and chosen['_route']=='id','Pane ID lost to resume hint or order')
+            title.return_value='Renamed | shared | '+two[:29]+'...'
+            voice.checked_chat(stub,'%1','original',chosen)
+    stub.read.assert_not_called()
+    for ids,text in (([one,two],tagged(one)),([one],tagged(two)),
+                     ([two,two[:-1]+'9'],tagged(two)),([one,two],'Notes | shared')):
+        stub.items.return_value=ids
+        stub.read.side_effect=lambda tid:dict(first,id=tid)
+        title.return_value=text
+        try:
+            voice.deliver('%1','original',chosen,[],lambda *_:None)
+        except voice.Problem:
+            pass
+        else:
+            raise SystemExit('Sent after the ID changed, closed, collided or disappeared')
+    stub.call.assert_not_called()
+    stub.items.return_value=[one]
+    title.return_value=tagged(two)
+    try:
+        voice.choose(one,'%1')
+    except voice.Problem:
+        pass
+    else:
+        raise SystemExit('A stale ID selected the only remaining chat')
+print('Duplicate names auto-routed by ID. Missing, switched and colliding IDs blocked delivery.')
+
+with tempfile.TemporaryDirectory() as tmp,patch.object(voice,'panel_state') as state:
+    state.pane,state.window='%22','@3'
+    path=Path(tmp)/'private/events.jsonl'
+    with patch.object(voice,'EVENTS',path):
+        voice.event('selected',chat=second,route='title')
+        require(path.stat().st_mode & 0o777==0o600,'Private diagnostic file required')
+        require(not any(s in path.read_text() for s in ('Notes','second','shared')),'Leaked chat data')
+        with patch.object(voice,'EVENT_LIMIT',path.stat().st_size):
+            voice.event('review',seconds=10)
+        require(json.loads(path.read_text())['event']=='review','Log did not reset at size limit')
+        path.unlink()
+        sentinel=Path(tmp)/'sentinel'
+        sentinel.write_text('untouched')
+        path.symlink_to(sentinel)
+        voice.event('accepted',chat=second)
+        require(sentinel.read_text()=='untouched','Followed a diagnostic symlink')
+print('Recorder diagnostics are private, bounded and skip a linked log.')
+
 class Probe(voice.Client):
     def call(self, method, params):
         require(method in ('initialize','model/list','thread/loaded/list') or

@@ -49,6 +49,7 @@ An archive has no Git metadata. To update, transfer a fresh archive to a new dir
 - `./setup doctor` checks executables, GTK, the X11 display variable, PulseAudio input names and FFmpeg’s libopus encoder. `./setup install --dry-run` shows intended managed file changes without writing them. `./setup install --mic NAME` changes the input. Use `pactl list short sources` to inspect candidates. Select the real Qubes input and grant access in the Qubes device menu.
 - `./setup install` writes user files, validates syntax, keeps unrelated tmux settings, and loads the managed fragment in the running server. A foreground session is preserved. If a project directory does not exist, create it before supplying `--start-dir`. The choice applies to a first start without a saved layout.
 - The installer recognises a Fedora-style `~/.bashrc.d` loader. If the target uses a custom loader, check it actually sources `~/.bashrc.d/tmux.bash` once. Without a loader the installer adds a guarded source line to `~/.bashrc`. Standard tmux config discovery covers `~/.tmux.conf` or an existing XDG `tmux/tmux.conf`. Check `tmux display-message -p '#{config_files}'` if the server uses a custom `-f` path.
+- For the default Codex title, the Qubes installer adds `thread-id` after activity, chat name and project in the user's Codex `config.toml`. It checks that all other TOML values are preserved and backs up the file locally. It leaves custom titles alone. Use `/title` to put `thread-id` last on a custom title, on Python 3.10, or if the installer could not safely edit the configuration.
 - The installer checks each managed helper against its most recent installation in the local backup history. It can recognise an unchanged recorder even after an intervening update touched other files. Review conflicts before `./setup install --replace`. Keep an independent backup for custom integrations. Avoid relying on duplicate bindings. The reference uses F8, prefix Y and after-load-buffer slot 72.
 - `./setup check` compares the installed configuration against the checkout. It checks live tmux settings when a server is present. A fresh install needs to launch once before the watcher can report success. It cannot independently verify the user's hardware or GitHub account.
 - The dependency `websockets==16.1.1` lives under `~/.local/opt/codex-dictation/direct/lib`. No global Python packages are changed. The voice helper uses a shared local app-server and requires a model that advertises audio support. Recheck after CLI upgrades.
@@ -58,6 +59,7 @@ An archive has no Git metadata. To update, transfer a fresh archive to a new dir
 Every installation reloads the managed fragment on a running tmux server, even when the files already match. Both install and check verify mouse support, F8, the clipboard command, hook 72 and prefix Y. They also flag Codex panes without mouse tracking or the alternate screen. The check command only inspects state. With no server, the first launch applies the settings.
 
 - If the live checks pass, leave tmux and Codex running. The next F8 panel and clipboard action use the installed helpers. Bash and autostart changes apply to new shells and future desktop logins.
+- New Codex processes use the saved title format. To enable ID matching in existing panes with the default title, run `/title activity thread-name project-name thread-id` once in each open Codex prompt. No restart is required. The recorder never types into the chat.
 - When the workspace saver changes, the installer saves the layout, verifies the lock holder and replaces just the old saver process. After ten seconds check `~/.local/bin/qubes-workspace status`. If the installer could not verify the old saver, resolve the warning before recording or restart the AppVM at the next safe opportunity. A previous saver could include the temporary recorder pane in a snapshot.
 - If a binding is missing, rerun `./setup install` and check for conflicting overrides. For a pane warning, retry at the normal Codex prompt and inspect session mouse settings and CLI launch flags.
 - When a change genuinely requires a fresh process, save the workspace and verify the snapshot first. Restart only the affected component when safe, resume the intended chat and rerun `./setup check` and `qubes-workspace status`. If doing so would interrupt active work, discard input or end the installing agent's session, report the specific blocker and arrange a safe handoff. The installer never kills live panes or the server automatically.
@@ -130,6 +132,22 @@ The review screen should have this arrangement in **one terminal window**. The r
    | **Enter** | Request a separate transcription, show a 1.5-second preview, then send the full text to the working chat. Esc during preview cancels that last step. |
 
 7. **Report verification honestly.** Give the revision, installed helper location, backup, any live reload, test results and any untested physical or remote behaviour. Keep transcripts, audio, chat titles, socket contents and login files private. If scrolling fails, check focus, mouse reporting and the active binding before changing the user's terminal configuration. Avoid restarting the entire tmux server.
+
+### Recorder diagnostics
+
+F8 checks the last field of the original pane title against all loaded chat IDs. Codex 0.180 shows 29 characters of the UUID followed by three dots. The recorder also accepts a full UUID. A single match starts recording immediately. A missing or ambiguous match for a displayed ID stops recording before the microphone opens. The recorder checks the destination again before transcription and delivery, including changes made with `/new` or `/resume` in the same process.
+
+Older panes without an ID can still start automatically with one open chat or a unique full name and optional project suffix. When multiple names match, the microphone stays off until you use N or P and press Enter. Use `/title activity thread-name project-name thread-id` in Codex to resolve duplicate names for future recordings. Check the name and last eight ID characters at review. A running chat can receive a follow-up.
+
+For a missing message, check the local events before retrying.
+
+```bash
+tail -n 24 "$HOME/.local/state/codex-dictation/events.jsonl"
+```
+
+Each attempt uses a recorder process ID and Unix timestamps. The events identify the tmux window and pane, selection method, a short hash of the chat ID, duration in seconds, confirmation key and outcome. Match the process ID and timestamps to follow one attempt. `accepted` means the local Codex server returned a turn ID. The model may still be working. If the receipt is uncertain, check the chosen chat. The recorder never retries automatically.
+
+The recorder creates a private file with mode 0600, clears it at 128 KiB and skips logging if it cannot write safely. It omits audio, transcripts, chat titles, paths, full IDs and error messages. The file stays on this device and can be removed when the recorder is closed.
 
 ### Optional long recording check
 

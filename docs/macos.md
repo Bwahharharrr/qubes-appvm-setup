@@ -64,7 +64,7 @@ Expect one root F8 binding calling `voice.py --open`. In an attached, idle Codex
 
 ### First recording on this Mac
 
-1. Check the [default sound input](https://support.apple.com/guide/mac-help/change-the-sound-input-settings-mchlp2567/mac) in **System Settings → Sound → Input**. In Codex press **Fn+F8**. If multiple chats are open, use **N** and **P** to choose a destination and **Enter** to select it.
+1. Check the [default sound input](https://support.apple.com/guide/mac-help/change-the-sound-input-settings-mchlp2567/mac) in **System Settings → Sound → Input**. In Codex press **Fn+F8**. If the destination picker appears, use **N** or **P** to choose a chat and **Enter** to select it.
 2. Allow microphone access if macOS prompts. Check the destination in the strip below the chat. Speak a short test phrase and look for a moving meter. Hover over the chat and scroll up and down without clicking. The recorder should retain keyboard focus.
 3. Press **F8** or **Enter** once, then release it. Recording stops and the review appears. Scroll the chat again. Press **Space** to listen locally. **Space** again returns to review.
 4. Press **Esc** to discard the test recording. Verify that the recorder closes, the original pane regains focus and no message was sent.
@@ -84,6 +84,8 @@ Audio stays in local memory while you record and review. Recording stops at one 
 Audio up to 90 seconds uses WAV. Longer messages use ordered Opus clips up to 15 minutes each. The recorder rechecks the pane, process, chat and model before delivery. It stops on transcription failure and never retries a send automatically. After a connection failure, check the destination before sending again. A local test cannot establish the remote model’s limits or transcription accuracy.
 
 ## Troubleshooting
+
+F8 starts automatically for a unique pane title match. For chats with identical names, run `/title activity thread-name project-name thread-id` in Codex or put `thread-id` last in a custom title. The Mac installer leaves these settings to you. Check the destination before sending. For a missing message, review the [private local events](installation.md#recorder-diagnostics) before retrying.
 
 - **F8 controls music or does nothing.** Try Fn+F8 and check the root binding and foreground program above. Outside Codex, F8 passes through. Finish any pending recording before reapplying the installer. Avoid a second binding or a tmux popup.
 - **Permission denied or no signal.** Check [System Settings → Privacy & Security → Microphone](https://support.apple.com/guide/mac-help/control-access-to-the-microphone-on-mac-mchla1b1e1fe/mac) for the app named by macOS. Check the selected input and level. Retry F8. Only reopen an affected terminal if macOS asks you to. Preserve the existing tmux session.

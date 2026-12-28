@@ -52,7 +52,9 @@ def check_menu():
                 assert sum(s.count('█')+s.count('░') for s in lines)==44
             voice.review_screen(chat,18)
             assert 'Mic off' in lines[0] and '00:18' in lines[0]
-            assert any('Nothing sent yet' in s for s in lines)
+            assert any('To  [cdef0123]' in s for s in lines)
+            if height>=7:
+                assert any('Nothing sent yet' in s for s in lines)
             for key,label in (('Space','Listen back' if width>=45 else 'Play'),
                               ('Esc','Cancel and discard' if width>=45 else 'Discard'),
                               ('Enter','Confirm and send transcript' if width>=41 else 'Send transcript'),

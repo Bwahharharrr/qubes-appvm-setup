@@ -185,7 +185,8 @@ Confirm the binding shows `direct/voice.py --open`. Verify the same binding on a
 - **F8 opens the wrong interface.** Try Fn+F8, leave tmux copy mode, inspect the active server’s root binding and the foreground executable. Typing `/voice` starts a separate workflow. The F8 recorder does not pause an earlier task.
 - **No meter movement or replay.** Check the Qubes mic attachment and mute state, `pactl list short sources` and the default playback sink. Replay goes to that sink.
 - **No compatible chat.** Check the existing signed-in session, its model and `CODEX_HOME` in the tmux environment. The helper looks for `app-server-control/app-server-control.sock` beneath that home, defaulting to `~/.codex`. A separate server cannot see the intended open chat. Never forward the control socket or copy login files between qubes.
-- **Several chats.** Use N or P and Enter to choose, or Esc to cancel. Check the title and short ID again before sending. An eligible chat can be busy. Prefer an idle chat for a live test. If a receipt is uncertain, check the chat before retrying.
+- **Several chats.** Run `/title activity thread-name project-name thread-id` in Codex to include the current chat ID in the pane title. For a custom title, put `thread-id` last. F8 matches the ID automatically even when two chats share a name. Older panes can use a unique full name. If the picker appears, choose with N or P before pressing Enter. Check the title and last eight characters of the ID at review. The recorder rechecks the destination before transcription and delivery.
+- **Missing message.** Check the chosen chat before retrying. The private event log at `~/.local/state/codex-dictation/events.jsonl` records timestamps, process and tmux IDs, selection method, a short destination hash, duration, confirmation key and outcome. It resets at 128 KiB and excludes names, paths, audio, transcripts and full chat IDs. An `accepted` event confirms local Codex acceptance. It does not establish the outcome of the remote turn.
 - **Rollback.** Remove the added source line from the active config or restore the saved version if it has no later edits. Run `tmux unbind-key -T root F8` only if the current F8 binding is still this helper, then reload the former binding if there was one. Restore backed-up files for an upgrade. Keep the tmux session running.
 
 ## Exact files
@@ -212,6 +213,7 @@ import base64
 import io
 import concurrent.futures
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -219,6 +221,7 @@ from pathlib import Path
 import re
 import resource
 import select
+import stat
 import subprocess
 import sys
 import termios
@@ -260,10 +263,40 @@ F8 = b"\x1b[19~"
 METER_INTERVAL = .08
 METER_FLOOR = -54.0
 RESET = "\033[0m"
+EVENTS = Path.home()/".local/state/codex-dictation/events.jsonl"
+EVENT_LIMIT = 128*1024
 
 
 class Problem(Exception):
     pass
+
+
+def event(action,*,chat=None,mode=None,seconds=None,count=None,route=None):
+    """Best-effort local diagnostics. Never log titles, messages or exception text."""
+    if panel_state is None:
+        return
+    try:
+        row=dict(time=int(time.time()),pid=os.getpid(),pane=panel_state.pane,
+                 window=panel_state.window,event=action)
+        if chat:
+            row["destination"]=hashlib.sha256(chat["id"].encode()).hexdigest()[:12]
+        for field,value in (("mode",mode),("seconds",seconds),("choices",count),("route",route)):
+            if value is not None:
+                row[field]=value
+        data=(json.dumps(row,separators=(",",":"))+"\n").encode()
+        EVENTS.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        flags=os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW|os.O_NONBLOCK
+        with os.fdopen(os.open(EVENTS,flags,0o600),"ab",buffering=0) as log:
+            info=os.fstat(log.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                    or info.st_nlink!=1 or info.st_mode & 0o077):
+                return
+            fcntl.flock(log,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            if os.fstat(log.fileno()).st_size+len(data)>EVENT_LIMIT:
+                log.truncate(0)
+            log.write(data)
+    except (OSError,ValueError):
+        pass
 
 
 def mux(*args):
@@ -328,9 +361,13 @@ class Panel:
             if mux("display-message","-p","-t",self.own,"#{pane_active}")=="1":
                 mux("select-pane","-t",self.pane)
                 if self.zoom:
-                    # tmux clears zoom when the short-lived panel exits. Wait
-                    # until it has gone and only zoom the original active pane.
-                    mux("run-shell","-bC","-d","0.2","-t",self.pane,
+                    # tmux clears zoom when the panel exits. On a busy VM
+                    # Python teardown can outlast a fixed delay. Signal 0
+                    # only checks process existence. Give up after 5 seconds
+                    # and allow tmux to drain the final terminal output.
+                    wait=(f"i=0; while kill -0 {os.getpid()} 2>/dev/null; do "
+                          "i=$((i+1)); [ $i -lt 100 ] || exit 1; sleep 0.05; done; sleep 0.2")
+                    mux("if-shell","-b","-t",self.pane,wait,
                         "if-shell -F -t "+self.pane+" '#{&&:#{pane_active},#{==:#{window_zoomed_flag},0}}' "
                         "'resize-pane -Z -t "+self.pane+"'")
 
@@ -472,7 +509,8 @@ class Client:
         if tid not in self.items("thread/loaded/list"):
             raise Problem("Chat closed. Nothing was sent.")
         t=self.read(tid)
-        if not t.get("canAcceptDirectInput") or t["status"]["type"] not in ("active","idle"):
+        if (t.get("id")!=tid or t.get("ephemeral") or t.get("parentThreadId")
+                or not t.get("canAcceptDirectInput") or t["status"]["type"] not in ("active","idle")):
             raise Problem("This chat cannot receive a message right now.")
         if not any(t["model"]==m["id"] and "audio" in m.get("inputModalities",[])
                    for m in self.items("model/list")):
@@ -490,7 +528,7 @@ def line(text):
 
 def label(thread):
     name=line(thread.get("name") or Path(thread["cwd"]).name or "Codex")
-    return f"{name[:43]}   [{thread['id'][:8]}]"
+    return f"[{thread['id'][-8:]}] {name[:80]}"
 
 
 def fit(text,width):
@@ -550,7 +588,7 @@ def panel(title,state,detail,actions,bar="",note="",shortcuts=""):
     if len(heading)+len(state)+2<=width:
         heading+=state.rjust(width-len(heading))
     rows=[f"\033[1m{heading}{RESET}"]
-    if detail and height>=len(actions)+3+bool(shortcuts):
+    if detail and height>=len(actions)+1+bool(shortcuts)+bool(bar):
         rows.append(fit(detail,width))
     if height>=9:
         rows.append(f"\033[2m{'─'*width}{RESET}")
@@ -668,32 +706,99 @@ def key():
     return "cancel" if k==b"\x1b" else ""
 
 
-def choose(hint):
-    with Client() as c:
-        ids=list(c.items("thread/loaded/list"))
-        if not ids:
-            raise Problem("Open a Codex chat before recording.")
-        chats=[]
-        for tid in ids:
-            t=c.read(tid)
-            if t.get("canAcceptDirectInput") and not t.get("parentThreadId") and not t.get("ephemeral"):
-                chats.append(t)
-    if not chats:
+def stable_title(title):
+    # The activity field alternates between a spinner and a blinking alert.
+    return re.sub(r"^(?:[\u2800-\u28ff] |\[ [.!] \] Action Required \| )","",title)
+
+
+def title_matches(title,chat):
+    # Require the entire name, never a substring or just a project directory.
+    name=chat.get("name")
+    if not name:
+        return False
+    titles=(name,name+" | "+Path(chat["cwd"]).name)
+    return title in titles or stable_title(title) in titles
+
+
+def pane_title(pane):
+    return mux("display-message","-p","-t",pane,"#{pane_title}")
+
+
+def preferred_chat(chats,title):
+    matches=[i for i,t in enumerate(chats) if title_matches(title,t)]
+    return matches[0] if len(matches)==1 else None
+
+
+def destination(c,title,hint):
+    """Resolve the live pane before recording and again before each submission."""
+    ids=list(c.items("thread/loaded/list"))
+    if not ids:
+        raise Problem("Open a Codex chat before recording.")
+    # /title ... thread-id puts the current thread in the final field. Codex
+    # 0.180 shortens this field to 29 UUID characters and three dots. Compare
+    # against ALL loaded IDs, including ones that cannot accept input.
+    field=stable_title(title).rsplit(" | ",1)[-1]
+    if re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{5}(?:[.]{3}|[0-9a-f]{7})",field):
+        prefix=field.removesuffix("...")
+        matches=[tid for tid in ids if tid.startswith(prefix)]
+        if len(matches)!=1:
+            raise Problem("Cannot verify this pane's chat ID. Open F8 again.")
+        return matches[0],"id",[]
+
+    # Older panes can still have the default title. A startup ID can be
+    # stale after /new or /resume and must never break a tie.
+    loaded=[]
+    for tid in ids:
+        t=c.read(tid)
+        if not t.get("parentThreadId") and not t.get("ephemeral"):
+            loaded.append(t)
+    match=preferred_chat(loaded,title)
+    if match is not None:
+        return loaded[match]["id"],"title",[]
+    if len(loaded)==1 and hint in (None,loaded[0]["id"]):
+        return loaded[0]["id"],"single",[]
+    choices=[t for t in loaded if t.get("canAcceptDirectInput")]
+    if not choices:
         raise Problem("No open chat can receive your voice message.")
-    index=next((i for i,t in enumerate(chats) if t["id"]==hint),0)
-    if len(chats)>1:
+    return None,"manual",choices
+
+
+def choose(hint,pane=None):
+    title=pane_title(pane) if pane else ""
+    with Client() as c:
+        tid,route,chats=destination(c,title,hint)
+        if tid is not None:
+            chat=c.confirm(tid)
+    if tid is None:
+        index=None
+        event("picker",count=len(chats),route="ambiguous")
         while True:
-            show(f"Choose the destination   {index+1} of {len(chats)}",label(chats[index]),
-                 "Microphone off","N Next    P Previous    Enter Choose    Esc Cancel")
+            if index is None:
+                show("Choose a chat", "No unique pane match", "Microphone off",
+                     "N Next  P Prev  Esc Cancel")
+            else:
+                show(f"Choose a chat   {index+1} of {len(chats)}",label(chats[index]),
+                     "Microphone off   Esc Cancel","N Next  P Prev  Enter Pick")
             k=key()
             if k=="cancel":
                 return None
-            if k=="enter":
+            if k=="enter" and index is not None:
                 break
             if k in ("n","p"):
-                index=(index+(1 if k=="n" else -1))%len(chats)
-    with Client() as c:
-        return c.confirm(chats[index]["id"])
+                if index is None:
+                    index=0 if k=="n" else len(chats)-1
+                else:
+                    index=(index+(1 if k=="n" else -1))%len(chats)
+        with Client() as c:
+            chat=c.confirm(chats[index]["id"])
+    if (pane and stable_title(pane_title(pane))!=stable_title(title)
+            or route=="title" and not title_matches(title,chat)):
+        event("pane_changed",chat=chat)
+        raise Problem("The pane changed. Open F8 again.")
+    chat["_route"]=route
+    chat["_title"]=stable_title(title)
+    event("selected",chat=chat,count=len(chats) or None,route=route)
+    return chat
 
 
 def stop(proc):
@@ -873,11 +978,23 @@ TRANSCRIPT_SCHEMA = {
 CLIP = 15 * 60 * BPS
 
 
+def same_destination(c,pane,chat):
+    title=pane_title(pane)
+    if chat["_route"]!="id" and stable_title(title)!=chat["_title"]:
+        return False
+    if chat["_route"]=="manual":
+        return True
+    tid,route,_=destination(c,title,chat["id"])
+    return tid==chat["id"] and route==chat["_route"] and stable_title(pane_title(pane))==stable_title(title)
+
+
 def checked_chat(c,pane,original,chat):
     check=c.confirm(chat["id"])
     if (target(pane)!=original or check["id"]!=chat["id"] or check["cwd"]!=chat["cwd"]
             or check.get("model")!=chat.get("model")
-            or check.get("modelProvider")!=chat.get("modelProvider")):
+            or check.get("modelProvider")!=chat.get("modelProvider")
+            or not same_destination(c,pane,chat)):
+        event("target_changed",chat=chat)
         raise Problem("The target changed. No request sent to the chat.")
     return check
 
@@ -957,15 +1074,19 @@ def deliver(pane,original,chat,items,progress):
     with Client() as c:
         checked_chat(c,pane,original,chat)
         progress("Waiting for Codex to accept the message")
+        event("sending",chat=chat)
         try:
             reply=c.call("turn/start", {"threadId":chat["id"],"input":items,
                 "clientUserMessageId":str(uuid.uuid4())})
             if not reply.get("turn",{}).get("id"):
                 raise ValueError()
         except Problem:
+            event("declined",chat=chat)
             raise
         except BaseException:
+            event("uncertain",chat=chat)
             raise Problem("Receipt uncertain. Check the chat before retrying.") from None
+        event("accepted",chat=chat)
 
 
 DIRECT_REQUEST = (
@@ -1054,24 +1175,35 @@ def main():
             raise Problem("Reload the updated F8 binding before recording.")
         pane=sys.argv[2]
         panel_state=Panel(*sys.argv[2:])
+        event("opened")
         identity=target(pane)
         show("Opening the voice recorder","Checking the destination. Microphone off.")
-        chat=choose(identity[-1])
+        chat=choose(identity[-1],pane)
         if chat is None:
+            event("picker_cancelled")
             return
         data=record(chat)
-        mode=review(chat,data) if data else None
-        if not mode:
+        if not data:
+            event("recording_cancelled")
             return
+        event("review",seconds=len(data)//BPS)
+        mode=review(chat,data)
+        if not mode:
+            event("review_cancelled")
+            return
+        event("confirmed",mode=mode,chat=chat)
         panel_state.check(force=True)
         if not submit(pane,identity,chat,data,mode):
+            event("preview_cancelled")
             return
         del data
         show("Codex received your transcript" if mode=="enter" else "Codex received your audio",label(chat),color=32)
         time.sleep(.6)
     except KeyboardInterrupt:
+        event("interrupted")
         return
     except Exception as exc:
+        event("blocked" if isinstance(exc,Problem) else "error")
         msg=str(exc) if isinstance(exc,Problem) else "Check the Codex connection ("+type(exc).__name__+")."
         show("Voice message",msg,"No automatic retry.","Esc   Close",33)
         if select.select([0],[],[],8)[0]:
@@ -1216,6 +1348,107 @@ with patch.object(voice,'Client') as client, patch.object(voice,'target',return_
     stub.call.assert_not_called()
 print('Changed pane prevented delivery.')
 
+# Never let a missing or stale startup ID pick the first loaded chat.
+first=dict(id='first',name='Notes',cwd='/tmp/shared',canAcceptDirectInput=True)
+second=dict(first,id='second',name='Notes today')
+for order in ([first,second],[second,first]):
+    for title in ('Notes today','⠼ Notes today | shared','Notes today | shared',
+                  '[ ! ] Action Required | Notes today | shared','[ . ] Action Required | Notes today | shared'):
+        require(order[voice.preferred_chat(order,title)]==second,'Incorrect pane match')
+    for title in ('','Notes tod','shared','Notes today | another'):
+        require(voice.preferred_chat(order,title) is None,'Guessed a chat from a partial title')
+with patch.object(voice,'Client') as client,patch.object(voice,'show'), \
+        patch.object(voice,'pane_title',return_value='Notes | shared') as title:
+    stub=client.return_value.__enter__.return_value
+    chats={'first':first,'second':dict(second,name='Notes')}
+    stub.items.return_value=list(chats)
+    stub.read.side_effect=chats.get
+    stub.confirm.side_effect=lambda tid:chats[tid].copy()
+    with patch.object(voice,'key',side_effect=['enter','cancel']):
+        require(voice.choose('first','%1') is None,'Ambiguous default accepted')
+        stub.confirm.assert_not_called()
+    with patch.object(voice,'key',side_effect=['p','enter']):
+        require(voice.choose(None,'%1')['id']=='second','Explicit selection failed')
+    chats['second']=second
+    title.return_value='⠋ Notes today | shared'
+    with patch.object(voice,'key',side_effect=AssertionError("Unexpected chat picker")):
+        picked=voice.choose('first','%1')
+    require(picked['id']=='second','Startup ID overrode current pane')
+    with patch.object(voice,'target',return_value='original'):
+        for activity in ('⠼ ','[ ! ] Action Required | ','[ . ] Action Required | ',''):
+            title.return_value=activity+'Notes today | shared'
+            voice.checked_chat(stub,'%1','original',picked)
+        title.return_value='⠼ Notes | shared'
+        try:
+            voice.deliver('%1','original',picked,[],lambda *_:None)
+        except voice.Problem:
+            pass
+        else:
+            raise SystemExit('Chat switch in the same Codex process was missed')
+        stub.call.assert_not_called()
+print('Matched the current chat in both orders. Ambiguous and changed titles are guarded.')
+
+# Codex uses a 32-character terminal title field for thread-id. The ID
+# distinguishes even windows with the very same title, project and model.
+one='019abcde-1234-7400-8765-a1111abcdef1'
+two='019abcde-1234-7400-8765-b2222abcdef2'
+def tagged(tid):
+    return '⠋ Notes | shared | '+tid[:29]+'...'
+
+with patch.object(voice,'Client') as client,patch.object(voice,'pane_title') as title, \
+        patch.object(voice,'target',return_value='original'), \
+        patch.object(voice,'key',side_effect=AssertionError('Unexpected chat picker')):
+    stub=client.return_value.__enter__.return_value
+    stub.confirm.side_effect=lambda tid:dict(first,id=tid)
+    for order in ([one,two],[two,one]):
+        stub.items.return_value=order
+        for text in (tagged(two),two,'Notes | shared | '+two):
+            title.return_value=text
+            chosen=voice.choose(one,'%1')
+            require(chosen['id']==two and chosen['_route']=='id','Pane ID lost to resume hint or order')
+            title.return_value='Renamed | shared | '+two[:29]+'...'
+            voice.checked_chat(stub,'%1','original',chosen)
+    stub.read.assert_not_called()
+    for ids,text in (([one,two],tagged(one)),([one],tagged(two)),
+                     ([two,two[:-1]+'9'],tagged(two)),([one,two],'Notes | shared')):
+        stub.items.return_value=ids
+        stub.read.side_effect=lambda tid:dict(first,id=tid)
+        title.return_value=text
+        try:
+            voice.deliver('%1','original',chosen,[],lambda *_:None)
+        except voice.Problem:
+            pass
+        else:
+            raise SystemExit('Sent after the ID changed, closed, collided or disappeared')
+    stub.call.assert_not_called()
+    stub.items.return_value=[one]
+    title.return_value=tagged(two)
+    try:
+        voice.choose(one,'%1')
+    except voice.Problem:
+        pass
+    else:
+        raise SystemExit('A stale ID selected the only remaining chat')
+print('Duplicate names auto-routed by ID. Missing, switched and colliding IDs blocked delivery.')
+
+with tempfile.TemporaryDirectory() as tmp,patch.object(voice,'panel_state') as state:
+    state.pane,state.window='%22','@3'
+    path=Path(tmp)/'private/events.jsonl'
+    with patch.object(voice,'EVENTS',path):
+        voice.event('selected',chat=second,route='title')
+        require(path.stat().st_mode & 0o777==0o600,'Private diagnostic file required')
+        require(not any(s in path.read_text() for s in ('Notes','second','shared')),'Leaked chat data')
+        with patch.object(voice,'EVENT_LIMIT',path.stat().st_size):
+            voice.event('review',seconds=10)
+        require(json.loads(path.read_text())['event']=='review','Log did not reset at size limit')
+        path.unlink()
+        sentinel=Path(tmp)/'sentinel'
+        sentinel.write_text('untouched')
+        path.symlink_to(sentinel)
+        voice.event('accepted',chat=second)
+        require(sentinel.read_text()=='untouched','Followed a diagnostic symlink')
+print('Recorder diagnostics are private, bounded and skip a linked log.')
+
 class Probe(voice.Client):
     def call(self, method, params):
         require(method in ('initialize','model/list','thread/loaded/list') or
@@ -1354,7 +1587,9 @@ def check_menu():
                 assert sum(s.count('█')+s.count('░') for s in lines)==44
             voice.review_screen(chat,18)
             assert 'Mic off' in lines[0] and '00:18' in lines[0]
-            assert any('Nothing sent yet' in s for s in lines)
+            assert any('To  [cdef0123]' in s for s in lines)
+            if height>=7:
+                assert any('Nothing sent yet' in s for s in lines)
             for key,label in (('Space','Listen back' if width>=45 else 'Play'),
                               ('Esc','Cancel and discard' if width>=45 else 'Discard'),
                               ('Enter','Confirm and send transcript' if width>=41 else 'Send transcript'),
@@ -1532,7 +1767,8 @@ if __name__=='__main__' and sys.argv[1:] in (['--continuous'],['--accelerated'])
     feed_long(sys.argv[1]=='--continuous')
 elif __name__=='__main__':
  with server() as (d,srv,watch,tid):
-    t=voice.choose(tid)
+    voice.pane_title=lambda _:tid
+    t=voice.choose(tid,'%test')
     assert t['id']==tid
     pcm=sample()
     voice.show=lambda *a:None
@@ -1650,7 +1886,7 @@ voice.main()
     buf+=os.read(master,65536)
  def text():
   return re.sub(rb'\x1b\[[\d;?]*[A-Za-z~]|[\x00-\x1f\x7f-\xff]',b'',buf).decode('ascii','replace')
- def wait(s,timeout=6):
+ def wait(s,timeout=20):
   global buf
   end=time.monotonic()+timeout
   while time.monotonic()<end:
@@ -1662,6 +1898,14 @@ voice.main()
     buf=b''
     return
   raise AssertionError((s,text()[-500:]))
+ def wait_layout(fmt,expected):
+  # A panel exits asynchronously, then tmux can restore the original zoom.
+  end=time.monotonic()+8
+  while True:
+   actual=command('display','-p',fmt)
+   if actual==expected:return
+   assert time.monotonic()<end,(actual,expected)
+   read_for(.1)
  def key(k=b"\x1b[19~"):
   global buf
   buf=b""
@@ -1726,7 +1970,7 @@ voice.main()
   assert command('display','-p','#{window_layout}')==layout
   assert not (D/'pane-input').exists() and not command('list-buffers')
  try:
-  read_for(1.0)
+  wait('ready')
   assert command('display','-p','#{pane_current_command}')=='codex'
   layout=command('display','-p','#{window_layout}')
   if long_mode:
@@ -1739,7 +1983,7 @@ voice.main()
   read_for(1.15)
   assert len(srv.requests)==0
   key(b'\x1b')
-  read_for(1.15)
+  wait_layout('#{window_layout}',layout)
   assert len(srv.requests)==0
   assert command('display','-p','#{window_layout}')==layout
   assert command('display','-p','#{pane_id}')=='%0'
@@ -1755,7 +1999,7 @@ voice.main()
   menu=command('capture-pane','-p')
   assert all(label in menu for label in ('Play','Discard','Send transcript','Audio + transcript','Audio only')),menu
   key(b'\x1b')
-  read_for(1.15)
+  wait_layout('#{window_panes}','1')
   command('resize-window','-A')
   assert command('display','-p','#{window_layout}')==layout
   print('At 32x12 all five choices fit below a scrollable chat during review')
@@ -1769,8 +2013,7 @@ voice.main()
   wait('Stop and review')
   scroll()
   key(b'\x1b')
-  read_for(1.15)
-  assert command('display','-p',fmt)==zoomed
+  wait_layout(fmt,zoomed)
   command('kill-pane','-t',side)
   print('A zoomed Codex pane regains its original layout, zoom and focus')
   key()
@@ -1788,7 +2031,7 @@ voice.main()
   assert (D/'replay.raw').read_bytes()==pcm and not srv.requests
   print('F8 to stop, local replay intact, no request')
   key(b'\x1b')
-  read_for(.7)
+  wait_layout('#{window_layout}',layout)
   assert not srv.requests
   key()
   wait('Stop and review')
@@ -1806,7 +2049,7 @@ voice.main()
   assert len(srv.requests)==2
   assert not (D/'pane-input').exists() and not command('list-buffers')
   print('Explicit second Enter delivers only the displayed transcript, no tmux buffers, no composer keystrokes')
-  read_for(.95)
+  wait_layout('#{window_layout}',layout)
   key()
   wait('Stop and review')
   read_for(.72)
@@ -1826,7 +2069,7 @@ voice.main()
   assert record.get('text',{}).get('format',{}).get('type')!='json_schema'
   assert not (D/'pane-input').exists() and not command('list-buffers')
   print('D sends audio once directly to the working chat with an in-chat transcript request.')
-  read_for(.8)
+  wait_layout('#{window_layout}',layout)
   key()
   wait('Stop and review')
   read_for(.8)
@@ -1847,8 +2090,84 @@ voice.main()
   assert voice.encode(pcm,False)['url'] in json.dumps(last)
   assert not (D/'pane-input').exists() and not command('list-buffers')
   print('A during recording did nothing. A at review sent one message with duration and audio only.')
+
+  # Two windows, one project. Open the second Codex without a resume ID.
+  # Neither the second window nor its recorder can access the real server.
+  import hashlib
+  model=watch.read(tid)['model']
+  other=watch.call('thread/start',dict(cwd=where,ephemeral=False,model=model,modelProvider='loopback',
+                                        approvalPolicy='never',sandbox='read-only'))['thread']['id']
+  for cid,name in ((tid,'Notes'),(other,'Notes today')):
+   watch.call('thread/name/set',dict(threadId=cid,name=name))
+  command('select-pane','-t','%0','-T','Notes | '+D.name)
+  buf=b''
+  new=command('new-window','-P','-F','#{pane_id}','exec '+chat)
+  assert re.fullmatch(r'%\d+',new) and new!='%0'
+  wait('ready')
+  command('select-pane','-t',new,'-T','Unknown title')
+  key()
+  wait('No unique pane match')
+  key(b'\r')
+  read_for(.6)
+  assert 'No unique pane match' in command('capture-pane','-p')
+  key(b'\x1b')
+  wait_layout('#{window_panes}','1')
+  assert command('display','-p','#{pane_id}')==new and len(srv.requests)==4
+  # A unique legacy title should also work immediately.
+  command('select-pane','-t',new,'-T','⠋ Notes today | '+D.name)
   key()
   wait('Stop and review')
+  assert 'Notes today' in command('capture-pane','-p')
+  key(b'\x1b')
+  wait_layout('#{window_panes}','1')
+  watch.call('thread/name/set',dict(threadId=other,name='Notes'))
+  def tagged(cid):
+   return 'Notes | '+D.name+' | '+cid[:29]+'...'
+  command('select-pane','-t','%0','-T',tagged(tid))
+  command('select-pane','-t',new,'-T',tagged(other))
+  key()
+  wait('Stop and review')
+  assert other[-8:] in command('capture-pane','-p')
+  read_for(.8)
+  key(b'\r')
+  wait('Confirm and send')
+  assert other[-8:] in command('capture-pane','-p')
+  # Simulate /resume in the original process during review. Same name,
+  # directory and model. Delivery must be blocked before a provider call.
+  command('select-pane','-t',new,'-T',tagged(tid))
+  read_for(.8)
+  key(b'a')
+  wait('The target changed')
+  key(b'\x1b')
+  wait_layout('#{window_panes}','1')
+  assert len(srv.requests)==4
+  command('select-pane','-t',new,'-T',tagged(other))
+  key()
+  wait('Stop and review')
+  read_for(.8)
+  key(b'\r')
+  wait('Confirm and send')
+  assert other[-8:] in command('capture-pane','-p')
+  read_for(.6)
+  key(b'a')
+  wait('received your audio',timeout=12)
+  read_for(1.2)
+  assert len(srv.requests)==5 and not (D/'pane-input').exists()
+  turns=watch.call('thread/read',dict(threadId=other,includeTurns=True))['thread']['turns']
+  assert len(turns)==1 and any(item['type']=='userMessage' for item in turns[0]['items'])
+  path=D/'.local/state/codex-dictation/events.jsonl'
+  events=[json.loads(line) for line in path.read_text().splitlines()]
+  latest=[r for r in events if r['pid']==events[-1]['pid']]
+  assert [r['event'] for r in latest]==['opened','selected','review','confirmed','sending','accepted']
+  assert latest[1]['route']=='id' and latest[3]['mode']=='a'
+  assert latest[-1]['pane']==new and latest[-1]['destination']==hashlib.sha256(other.encode()).hexdigest()[:12]
+  assert all(s not in path.read_text() for s in (tid,other,'Notes','Checking a test','data:audio',where))
+  print('Same names in two windows. F8 followed the pane ID, blocked a chat switch and sent only to the second chat.')
+  command('kill-window','-t',new)
+  assert command('display','-p','#{pane_id}')=='%0'
+  key()
+  wait('Stop and review')
+  assert tid[-8:] in command('capture-pane','-p')
   assert command('display','-p','#{window_panes}')=='2'
   recorder=command('display','-p','#{pane_id}')
   assert recorder.startswith('%') and recorder!='%0'
@@ -1870,7 +2189,7 @@ voice.main()
    time.sleep(.1)
   assert command('display','-p','#{window_panes}')=='1'
   assert command('display','-p','#{window_layout}')==layout
-  assert len(srv.requests)==4 and not (D/'pane-input').exists()
+  assert len(srv.requests)==5 and not (D/'pane-input').exists()
   print('F8 refocuses a single recorder. Detach discards unconfirmed audio and restores the layout.')
  finally:
   command('kill-server')

@@ -28,6 +28,8 @@ WORKSPACE = HOME / ".local/bin/qubes-workspace"
 BASH = HOME / ".bashrc.d/tmux.bash"
 DESKTOP = HOME / ".config/autostart/tmux.desktop"
 FRAGMENT = BASE / "tmux.conf"
+CODEX_CONFIG = Path(os.environ.get("CODEX_HOME") or HOME / ".codex") / "config.toml"
+TITLE_FIELDS = ["activity", "thread-name", "project-name", "thread-id"]
 PYTHON = "/usr/bin/python3"
 MANAGED = "# qubes-vm-setup"
 os.umask(0o077)
@@ -168,6 +170,31 @@ def config(args):
     return dict(start_dir=str(cwd), mic=device, tmux=executable("tmux"), codex=executable("codex"))
 
 
+def add_thread_title(text):
+    """Add a pane identifier to the default title. Preserve custom titles and TOML."""
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10
+        return None
+    try:
+        original = tomllib.loads(text)
+        tui = original.setdefault("tui", {})
+        if not isinstance(tui, dict) or "terminal_title" in tui:
+            return None
+        setting = "terminal_title = " + json.dumps(TITLE_FIELDS) + "\n"
+        section = re.search(r"(?m)^[ \t]*\[tui\][ \t]*(?:#.*)?$", text)
+        if section:
+            updated = text[:section.end()] + "\n" + setting.rstrip() + text[section.end():]
+        else:
+            updated = text + ("\n\n" if text else "") + "[tui]\n" + setting
+        tui["terminal_title"] = TITLE_FIELDS
+        if tomllib.loads(updated) == original:
+            return updated
+    except tomllib.TOMLDecodeError:
+        pass  # Leave unsupported or invalid configuration untouched.
+    return None
+
+
 def plan(settings):
     tmux = settings["tmux"]
 
@@ -217,6 +244,11 @@ def plan(settings):
             shell_loader(),
             (bashrc.stat().st_mode & 0o777) if bashrc.exists() else 0o600,
         )
+    if (CODEX_CONFIG.is_relative_to(HOME) and CODEX_CONFIG.resolve().is_relative_to(HOME.resolve())
+            and not CODEX_CONFIG.is_symlink() and ".." not in CODEX_CONFIG.parts):
+        updated = add_thread_title(read(CODEX_CONFIG))
+        if updated is not None:
+            files[CODEX_CONFIG] = (updated, 0o600)
     return files
 
 
@@ -428,6 +460,7 @@ def install(args):
     for command in ("tmux", "xfce4-terminal", "codex", "parec", "pacat", "ffmpeg", "ps"):
         if not re.fullmatch(r"/[a-zA-Z0-9_./-]+", executable(command)):
             raise SystemExit("Review executable path for " + command)
+    config_before = signature(CODEX_CONFIG) if CODEX_CONFIG.resolve().is_relative_to(HOME.resolve()) else None
     files = plan(settings)
     changes = {}
     conflicts = []
@@ -436,7 +469,7 @@ def install(args):
             raise SystemExit("Review linked file before installation: " + str(path))
         if path.is_file() and read(path) == content and (path.stat().st_mode & 0o777) == mode:
             continue
-        if path.exists() and path not in (tmux_config(), HOME / ".bashrc"):
+        if path.exists() and path not in (tmux_config(), HOME / ".bashrc", CODEX_CONFIG):
             if not path.is_file() or signature(path) != last_installed(path):
                 conflicts.append(path)
         changes[path] = (content, mode)
@@ -465,6 +498,8 @@ def install(args):
     dependency()
     tmux = settings["tmux"]
     live = ok(tmux, "list-sessions")
+    if CODEX_CONFIG in changes and signature(CODEX_CONFIG) != config_before:
+        raise SystemExit("Codex settings changed during installation. Run setup again.")
     folder = backup(changes) if changes else None
     try:
         for path, (content, mode) in changes.items():
@@ -500,6 +535,8 @@ def install(args):
     if folder:
         atomic(BACKUPS / "latest", folder.name.encode(), 0o600)
         print("Backup:", folder)
+        if CODEX_CONFIG in changes:
+            print("New Codex panes include the chat ID. To update an open pane, run /title " + " ".join(TITLE_FIELDS))
     else:
         print("Configuration already current.")
     if live and ok(tmux, "has-session", "-t", "=main"):

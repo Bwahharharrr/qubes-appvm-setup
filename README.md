@@ -55,6 +55,12 @@ The controls use a temporary pane **below the chat** in the same terminal. Hover
 
 Prefix examples assume tmux's standard Ctrl+B. Custom prefix settings survive installation.
 
+**With several chats open**, press F8 in the chat you want. Recording starts there automatically, even for two chats with the same name and directory, when the pane title includes the thread ID. Check the destination in the recorder at review. If you switch chats, F8 stops delivery.
+
+The Qubes installer adds the ID to the default Codex title on Python 3.11 or newer. To update an already open Codex pane, run `/title activity thread-name project-name thread-id` in that pane. This changes the title format and keeps your chat names. If you use a custom title, place `thread-id` last in `/title`. Without an ID, F8 can still use a unique name. If the picker opens, the mic stays off until you select a chat with N or P and press Enter.
+
+If a message seems to be missing, see the [local recorder diagnostics](docs/installation.md#recorder-diagnostics) before resending.
+
 ## What survives
 
 - Closing a terminal detaches from tmux. While the qube runs, opening another terminal reconnects to the same processes.

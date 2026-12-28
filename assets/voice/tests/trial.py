@@ -153,7 +153,8 @@ if __name__=='__main__' and sys.argv[1:] in (['--continuous'],['--accelerated'])
     feed_long(sys.argv[1]=='--continuous')
 elif __name__=='__main__':
  with server() as (d,srv,watch,tid):
-    t=voice.choose(tid)
+    voice.pane_title=lambda _:tid
+    t=voice.choose(tid,'%test')
     assert t['id']==tid
     pcm=sample()
     voice.show=lambda *a:None

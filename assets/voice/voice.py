@@ -5,6 +5,7 @@ import base64
 import io
 import concurrent.futures
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -12,6 +13,7 @@ from pathlib import Path
 import re
 import resource
 import select
+import stat
 import subprocess
 import sys
 import termios
@@ -53,10 +55,40 @@ F8 = b"\x1b[19~"
 METER_INTERVAL = .08
 METER_FLOOR = -54.0
 RESET = "\033[0m"
+EVENTS = Path.home()/".local/state/codex-dictation/events.jsonl"
+EVENT_LIMIT = 128*1024
 
 
 class Problem(Exception):
     pass
+
+
+def event(action,*,chat=None,mode=None,seconds=None,count=None,route=None):
+    """Best-effort local diagnostics. Never log titles, messages or exception text."""
+    if panel_state is None:
+        return
+    try:
+        row=dict(time=int(time.time()),pid=os.getpid(),pane=panel_state.pane,
+                 window=panel_state.window,event=action)
+        if chat:
+            row["destination"]=hashlib.sha256(chat["id"].encode()).hexdigest()[:12]
+        for field,value in (("mode",mode),("seconds",seconds),("choices",count),("route",route)):
+            if value is not None:
+                row[field]=value
+        data=(json.dumps(row,separators=(",",":"))+"\n").encode()
+        EVENTS.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        flags=os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW|os.O_NONBLOCK
+        with os.fdopen(os.open(EVENTS,flags,0o600),"ab",buffering=0) as log:
+            info=os.fstat(log.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                    or info.st_nlink!=1 or info.st_mode & 0o077):
+                return
+            fcntl.flock(log,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            if os.fstat(log.fileno()).st_size+len(data)>EVENT_LIMIT:
+                log.truncate(0)
+            log.write(data)
+    except (OSError,ValueError):
+        pass
 
 
 def mux(*args):
@@ -121,9 +153,13 @@ class Panel:
             if mux("display-message","-p","-t",self.own,"#{pane_active}")=="1":
                 mux("select-pane","-t",self.pane)
                 if self.zoom:
-                    # tmux clears zoom when the short-lived panel exits. Wait
-                    # until it has gone and only zoom the original active pane.
-                    mux("run-shell","-bC","-d","0.2","-t",self.pane,
+                    # tmux clears zoom when the panel exits. On a busy VM
+                    # Python teardown can outlast a fixed delay. Signal 0
+                    # only checks process existence. Give up after 5 seconds
+                    # and allow tmux to drain the final terminal output.
+                    wait=(f"i=0; while kill -0 {os.getpid()} 2>/dev/null; do "
+                          "i=$((i+1)); [ $i -lt 100 ] || exit 1; sleep 0.05; done; sleep 0.2")
+                    mux("if-shell","-b","-t",self.pane,wait,
                         "if-shell -F -t "+self.pane+" '#{&&:#{pane_active},#{==:#{window_zoomed_flag},0}}' "
                         "'resize-pane -Z -t "+self.pane+"'")
 
@@ -265,7 +301,8 @@ class Client:
         if tid not in self.items("thread/loaded/list"):
             raise Problem("Chat closed. Nothing was sent.")
         t=self.read(tid)
-        if not t.get("canAcceptDirectInput") or t["status"]["type"] not in ("active","idle"):
+        if (t.get("id")!=tid or t.get("ephemeral") or t.get("parentThreadId")
+                or not t.get("canAcceptDirectInput") or t["status"]["type"] not in ("active","idle")):
             raise Problem("This chat cannot receive a message right now.")
         if not any(t["model"]==m["id"] and "audio" in m.get("inputModalities",[])
                    for m in self.items("model/list")):
@@ -283,7 +320,7 @@ def line(text):
 
 def label(thread):
     name=line(thread.get("name") or Path(thread["cwd"]).name or "Codex")
-    return f"{name[:43]}   [{thread['id'][:8]}]"
+    return f"[{thread['id'][-8:]}] {name[:80]}"
 
 
 def fit(text,width):
@@ -343,7 +380,7 @@ def panel(title,state,detail,actions,bar="",note="",shortcuts=""):
     if len(heading)+len(state)+2<=width:
         heading+=state.rjust(width-len(heading))
     rows=[f"\033[1m{heading}{RESET}"]
-    if detail and height>=len(actions)+3+bool(shortcuts):
+    if detail and height>=len(actions)+1+bool(shortcuts)+bool(bar):
         rows.append(fit(detail,width))
     if height>=9:
         rows.append(f"\033[2m{'─'*width}{RESET}")
@@ -461,32 +498,99 @@ def key():
     return "cancel" if k==b"\x1b" else ""
 
 
-def choose(hint):
-    with Client() as c:
-        ids=list(c.items("thread/loaded/list"))
-        if not ids:
-            raise Problem("Open a Codex chat before recording.")
-        chats=[]
-        for tid in ids:
-            t=c.read(tid)
-            if t.get("canAcceptDirectInput") and not t.get("parentThreadId") and not t.get("ephemeral"):
-                chats.append(t)
-    if not chats:
+def stable_title(title):
+    # The activity field alternates between a spinner and a blinking alert.
+    return re.sub(r"^(?:[\u2800-\u28ff] |\[ [.!] \] Action Required \| )","",title)
+
+
+def title_matches(title,chat):
+    # Require the entire name, never a substring or just a project directory.
+    name=chat.get("name")
+    if not name:
+        return False
+    titles=(name,name+" | "+Path(chat["cwd"]).name)
+    return title in titles or stable_title(title) in titles
+
+
+def pane_title(pane):
+    return mux("display-message","-p","-t",pane,"#{pane_title}")
+
+
+def preferred_chat(chats,title):
+    matches=[i for i,t in enumerate(chats) if title_matches(title,t)]
+    return matches[0] if len(matches)==1 else None
+
+
+def destination(c,title,hint):
+    """Resolve the live pane before recording and again before each submission."""
+    ids=list(c.items("thread/loaded/list"))
+    if not ids:
+        raise Problem("Open a Codex chat before recording.")
+    # /title ... thread-id puts the current thread in the final field. Codex
+    # 0.180 shortens this field to 29 UUID characters and three dots. Compare
+    # against ALL loaded IDs, including ones that cannot accept input.
+    field=stable_title(title).rsplit(" | ",1)[-1]
+    if re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{5}(?:[.]{3}|[0-9a-f]{7})",field):
+        prefix=field.removesuffix("...")
+        matches=[tid for tid in ids if tid.startswith(prefix)]
+        if len(matches)!=1:
+            raise Problem("Cannot verify this pane's chat ID. Open F8 again.")
+        return matches[0],"id",[]
+
+    # Older panes can still have the default title. A startup ID can be
+    # stale after /new or /resume and must never break a tie.
+    loaded=[]
+    for tid in ids:
+        t=c.read(tid)
+        if not t.get("parentThreadId") and not t.get("ephemeral"):
+            loaded.append(t)
+    match=preferred_chat(loaded,title)
+    if match is not None:
+        return loaded[match]["id"],"title",[]
+    if len(loaded)==1 and hint in (None,loaded[0]["id"]):
+        return loaded[0]["id"],"single",[]
+    choices=[t for t in loaded if t.get("canAcceptDirectInput")]
+    if not choices:
         raise Problem("No open chat can receive your voice message.")
-    index=next((i for i,t in enumerate(chats) if t["id"]==hint),0)
-    if len(chats)>1:
+    return None,"manual",choices
+
+
+def choose(hint,pane=None):
+    title=pane_title(pane) if pane else ""
+    with Client() as c:
+        tid,route,chats=destination(c,title,hint)
+        if tid is not None:
+            chat=c.confirm(tid)
+    if tid is None:
+        index=None
+        event("picker",count=len(chats),route="ambiguous")
         while True:
-            show(f"Choose the destination   {index+1} of {len(chats)}",label(chats[index]),
-                 "Microphone off","N Next    P Previous    Enter Choose    Esc Cancel")
+            if index is None:
+                show("Choose a chat", "No unique pane match", "Microphone off",
+                     "N Next  P Prev  Esc Cancel")
+            else:
+                show(f"Choose a chat   {index+1} of {len(chats)}",label(chats[index]),
+                     "Microphone off   Esc Cancel","N Next  P Prev  Enter Pick")
             k=key()
             if k=="cancel":
                 return None
-            if k=="enter":
+            if k=="enter" and index is not None:
                 break
             if k in ("n","p"):
-                index=(index+(1 if k=="n" else -1))%len(chats)
-    with Client() as c:
-        return c.confirm(chats[index]["id"])
+                if index is None:
+                    index=0 if k=="n" else len(chats)-1
+                else:
+                    index=(index+(1 if k=="n" else -1))%len(chats)
+        with Client() as c:
+            chat=c.confirm(chats[index]["id"])
+    if (pane and stable_title(pane_title(pane))!=stable_title(title)
+            or route=="title" and not title_matches(title,chat)):
+        event("pane_changed",chat=chat)
+        raise Problem("The pane changed. Open F8 again.")
+    chat["_route"]=route
+    chat["_title"]=stable_title(title)
+    event("selected",chat=chat,count=len(chats) or None,route=route)
+    return chat
 
 
 def stop(proc):
@@ -666,11 +770,23 @@ TRANSCRIPT_SCHEMA = {
 CLIP = 15 * 60 * BPS
 
 
+def same_destination(c,pane,chat):
+    title=pane_title(pane)
+    if chat["_route"]!="id" and stable_title(title)!=chat["_title"]:
+        return False
+    if chat["_route"]=="manual":
+        return True
+    tid,route,_=destination(c,title,chat["id"])
+    return tid==chat["id"] and route==chat["_route"] and stable_title(pane_title(pane))==stable_title(title)
+
+
 def checked_chat(c,pane,original,chat):
     check=c.confirm(chat["id"])
     if (target(pane)!=original or check["id"]!=chat["id"] or check["cwd"]!=chat["cwd"]
             or check.get("model")!=chat.get("model")
-            or check.get("modelProvider")!=chat.get("modelProvider")):
+            or check.get("modelProvider")!=chat.get("modelProvider")
+            or not same_destination(c,pane,chat)):
+        event("target_changed",chat=chat)
         raise Problem("The target changed. No request sent to the chat.")
     return check
 
@@ -750,15 +866,19 @@ def deliver(pane,original,chat,items,progress):
     with Client() as c:
         checked_chat(c,pane,original,chat)
         progress("Waiting for Codex to accept the message")
+        event("sending",chat=chat)
         try:
             reply=c.call("turn/start", {"threadId":chat["id"],"input":items,
                 "clientUserMessageId":str(uuid.uuid4())})
             if not reply.get("turn",{}).get("id"):
                 raise ValueError()
         except Problem:
+            event("declined",chat=chat)
             raise
         except BaseException:
+            event("uncertain",chat=chat)
             raise Problem("Receipt uncertain. Check the chat before retrying.") from None
+        event("accepted",chat=chat)
 
 
 DIRECT_REQUEST = (
@@ -847,24 +967,35 @@ def main():
             raise Problem("Reload the updated F8 binding before recording.")
         pane=sys.argv[2]
         panel_state=Panel(*sys.argv[2:])
+        event("opened")
         identity=target(pane)
         show("Opening the voice recorder","Checking the destination. Microphone off.")
-        chat=choose(identity[-1])
+        chat=choose(identity[-1],pane)
         if chat is None:
+            event("picker_cancelled")
             return
         data=record(chat)
-        mode=review(chat,data) if data else None
-        if not mode:
+        if not data:
+            event("recording_cancelled")
             return
+        event("review",seconds=len(data)//BPS)
+        mode=review(chat,data)
+        if not mode:
+            event("review_cancelled")
+            return
+        event("confirmed",mode=mode,chat=chat)
         panel_state.check(force=True)
         if not submit(pane,identity,chat,data,mode):
+            event("preview_cancelled")
             return
         del data
         show("Codex received your transcript" if mode=="enter" else "Codex received your audio",label(chat),color=32)
         time.sleep(.6)
     except KeyboardInterrupt:
+        event("interrupted")
         return
     except Exception as exc:
+        event("blocked" if isinstance(exc,Problem) else "error")
         msg=str(exc) if isinstance(exc,Problem) else "Check the Codex connection ("+type(exc).__name__+")."
         show("Voice message",msg,"No automatic retry.","Esc   Close",33)
         if select.select([0],[],[],8)[0]:

@@ -88,13 +88,29 @@ def run_tests(h, display_env=None):
         shutil.copytree(src, h / ".local/opt/codex-dictation/direct/lib")
     # Legacy unindexed clipboard hooks survive adding the managed slot 72.
     config = h / ".tmux.conf"
+    codex_config = h / ".codex/config.toml"
+    codex_config.parent.mkdir(mode=0o700)
+    original_codex = '# Keep this\n[tui] # local\ntheme = "test"\n[features]\nexample = false\n'
+    codex_config.write_text(original_codex)
     config.write_text(initial + "set-hook -g after-load-buffer 'display-message legacy'\n")
     preview = run(setup, "install", "--dry-run", "--start-dir", wd)
     assert "Would update" in preview and "Review before replacement:" in preview
     assert "Unindexed after-load-buffer" in preview
+    assert codex_config.read_text() == original_codex
     config.write_text(initial)
     assert not app.exists()
     run(setup, "install", "--start-dir", wd)
+    if sys.version_info >= (3, 11):
+        import tomllib
+        contents = tomllib.loads(codex_config.read_text())
+        assert contents["tui"].pop("terminal_title") == ["activity", "thread-name", "project-name", "thread-id"]
+        assert contents == tomllib.loads(original_codex)
+        installed_codex = codex_config.read_text()
+        for custom in ('[tui]\nterminal_title = ["project-name"]\n', "tui.terminal_title = []\n"):
+            codex_config.write_text(custom)
+            assert str(codex_config) not in run(setup, "install", "--dry-run")
+        codex_config.write_text(installed_codex)
+        print("PASS default title adds a thread ID and existing custom titles are preserved")
     repeated = run(setup, "install")
     assert "already current" in repeated, repeated
     assert "on" == run("/bin/bash", "-ic", 'printf "%s" "$QUBE_TEST_FLAG"')
@@ -249,6 +265,7 @@ def run_tests(h, display_env=None):
         run(setup, "rollback")
         assert (h / ".tmux.conf").read_text() == initial and not app.exists()
         assert (h / ".bashrc").read_text() == "export QUBE_TEST_FLAG=on\n"
+        assert codex_config.read_text() == original_codex
         print("PASS rollback restored original configuration")
     finally:
         # Only this test's private socket is permitted here.
