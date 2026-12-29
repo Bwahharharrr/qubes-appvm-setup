@@ -24,6 +24,7 @@ TMUX = SETTINGS["tmux"]
 SESSION = "main"
 TARGET = "=" + SESSION
 UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+NAME_INDEX = Path(os.environ.get("CODEX_HOME") or HOME / ".codex") / "session_index.jsonl"
 INTERVAL = 10
 
 
@@ -46,6 +47,71 @@ def lock(name, wait=True):
 
 def present():
     return mux("has-session", "-t", TARGET, optional=True) is not None
+
+
+def rename_window(target, name):
+    # tmux expands formats in window names and parses final semicolons as separators.
+    literal = name.replace("#", "##")
+    if literal.endswith(";"):
+        literal = literal[:-1] + r"\;"
+    mux("rename-window", "-t", target, "--", literal)
+
+
+class TabNames:
+    """Apply new Codex name changes once. Leave existing manual labels alone."""
+
+    def __init__(self):
+        self.stamp = None
+        self.previous = None
+
+    def refresh(self):
+        try:
+            info = NAME_INDEX.stat()
+        except FileNotFoundError:
+            self.previous = {}
+            self.stamp = None
+            return
+        stamp = (info.st_ino, info.st_size, info.st_mtime_ns)
+        if self.stamp == stamp:
+            return
+
+        # The index is an append-only name history, separate from chat messages.
+        names = {}
+        with NAME_INDEX.open("rb") as stream:
+            for line in stream:
+                try:
+                    entry = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                tid, name = entry.get("id"), entry.get("thread_name")
+                if isinstance(tid, str) and UUID.fullmatch(tid) and isinstance(name, str):
+                    names[tid] = (name, entry.get("updated_at"))
+        previous = self.previous
+        self.previous, self.stamp = names, stamp
+        if previous is None or previous == names:
+            return
+
+        # Use the focused pane of each window, even when another tab is selected.
+        # Never infer a chat from a folder, a window number or the text of a prompt.
+        fields = "#{pane_id} #{pane_current_command}"
+        for row in mux("list-windows", "-t", TARGET, "-F", fields).splitlines():
+            pane, _, command = row.partition(" ")
+            if command != "codex":
+                continue
+            title = mux("display-message", "-p", "-t", pane, "#{pane_title}", optional=True)
+            field = (title or "").rsplit(" | ", 1)[-1]
+            # Codex 0.180 displays 29 characters of the ID followed by three dots.
+            if len(field) == 32 and field.endswith("..."):
+                matches = [tid for tid in names if tid.startswith(field[:-3])]
+                if len(matches) != 1:
+                    continue
+                field = matches[0]
+            if field in names and names[field] != previous.get(field):
+                name = names[field][0]
+                if name.isprintable() and 0 < len(name) <= 128:
+                    rename_window(pane, name)
 
 
 def directory(path):
@@ -140,7 +206,7 @@ def capture():
         )
         if auto == "0":
             name = mux("display-message", "-p", "-t", wid, "#{window_name}")
-            if name and name.isprintable() and "#" not in name and len(name) <= 128:
+            if name and name.isprintable() and len(name) <= 128:
                 window["name"] = name
         # The temporary voice controls must never become a shell on restore.
         # Match in tmux so no command-line text enters the saved workspace.
@@ -251,7 +317,7 @@ def restore():
             if window.get("active"):
                 active = wid
             if window.get("name"):
-                mux("rename-window", "-t", wid, "--", window["name"])
+                rename_window(wid, window["name"])
             ids = [mux("list-panes", "-t", wid, "-F", "#{pane_id}").splitlines()[0]]
             for pane in panes[1:]:
                 mux("select-layout", "-t", wid, "tiled")
@@ -303,8 +369,18 @@ def watch():
     if guard is None:
         return
     with guard:
+        tabs = TabNames()
+        next_save = time.monotonic() + INTERVAL
         while True:
-            time.sleep(INTERVAL)
+            # A name check normally costs one stat. Keep snapshots on their own timer.
+            try:
+                tabs.refresh()
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                pass  # A missing index or closing pane must not stop layout saves.
+            time.sleep(0.5)
+            if time.monotonic() < next_save:
+                continue
+            next_save = time.monotonic() + INTERVAL
             if not present():
                 return
             try:

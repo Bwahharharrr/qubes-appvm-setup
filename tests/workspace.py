@@ -215,6 +215,45 @@ def run_tests(h, display_env=None):
         run(app, "prepare")
         assert mux("list-windows", "-F", "#{window_index}") == "0"
         print("PASS Codex in first pane, scrolling, drag, voice and clipboard bindings")
+
+        # Two Codex windows in the same folder. Only the final ID identifies a chat.
+        other = "22222222-2222-4222-8222-222222222222"
+        index = h / ".codex/session_index.jsonl"
+
+        def record_name(tid, name):
+            with index.open("a") as stream:
+                stream.write(json.dumps(dict(id=tid, thread_name=name, updated_at=time.time())) + "\n")
+
+        def label(target):
+            return mux("display-message", "-pt", target, "#{window_name}")
+
+        mux("new-window", "-d", "-t", "main:1", "-n", "Second", "-c", str(wd),
+            str(h / "stub/codex"), "-c", "import time; time.sleep(60)")
+        title = "⠋ Shared | work | " + TID[:29] + "..."
+        mux("select-pane", "-t", "main:0", "-T", title)
+        mux("select-pane", "-t", "main:1", "-T", "Shared | work | " + other)
+        index.write_text("bad record\n")
+        record_name(TID, "First")
+        name = "Planning | Phase #2 #{pane_id};"
+        record_name(TID, name)
+        wait(lambda: label("main:0") == name)
+        assert label("main:1") == "Second"
+        assert mux("display-message", "-pt", "main:0", "#{pane_title}") == title
+        mux("rename-window", "-t", "main:0", "Manual")
+        record_name(other, "Other work")
+        wait(lambda: label("main:1") == "Other work")
+        assert label("main:0") == "Manual"
+        assert mux("display-message", "-p", identity) == before
+        record_name(TID, "Next name")
+        wait(lambda: label("main:0") == "Next name")
+        record_name(TID[:-1] + "2", "Ambiguous")
+        record_name(TID, "Do not guess")
+        record_name(other, "Updated")
+        wait(lambda: label("main:1") == "Updated")
+        assert label("main:0") == "Next name"
+        mux("kill-window", "-t", "main:1")
+        print("PASS chat renames follow full and shortened IDs, preserve overrides and skip ambiguity")
+
         mux("split-window", "-h", "-c", str(h))
         mux("split-window", "-v", "-c", str(wd))
         mux("rename-window", "Review work")

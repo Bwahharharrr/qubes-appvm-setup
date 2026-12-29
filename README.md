@@ -44,7 +44,8 @@ To start in a particular project on first launch, add `--start-dir "$HOME/path/t
 | Detach without leaving programs | Ctrl+B then D |
 | Switch numbered tmux tabs | **Page Up** for the previous tab, **Page Down** for the next. No prefix needed. |
 | New window or switch with the prefix | Ctrl+B then C, or Ctrl+B then N / P |
-| Rename the current window | Ctrl+B then comma, type the name and press Enter |
+| Rename a Codex chat and its tab | Type `/rename Project name` in Codex and press Enter |
+| Rename just the tmux tab | Ctrl+B then comma, type the name and press Enter |
 | Split horizontally or vertically | Ctrl+B then % for left/right, or Ctrl+B then " for top/bottom |
 | Save immediately | `~/.local/bin/qubes-workspace save` |
 | Check recent saves | `~/.local/bin/qubes-workspace status` |
@@ -56,6 +57,8 @@ A and D skip the separate transcription step. Both send one message to the selec
 The controls use a temporary pane **below the chat** in the same terminal. Hover over the chat and scroll without clicking, both while recording and during review. If you click into Codex, press F8 there once to return focus to the recorder. Detaching the recording client or switching tmux windows discards an unconfirmed recording. Finish or cancel it before saving a new workspace layout.
 
 The tmux status bar shows the active window in **bold white on deep blue** unless you already chose a custom style. Page Up and Page Down wrap between the first and last windows. In tmux copy mode they still scroll through history.
+
+In the Qubes `main` workspace, `/rename` updates the numbered tab within a second or two. A manual tmux label stays until the next rename of that chat. The link uses the same final `thread-id` field as F8. See [tab names](docs/workspace.md#codex-tab-names) for split windows and custom titles.
 
 Prefix examples assume tmux's standard Ctrl+B. Custom prefix settings survive installation.
 

@@ -4,6 +4,14 @@
 
 The graphical Qubes session reads the user's XDG autostart directory. `~/.config/autostart/tmux.desktop` runs `~/.local/bin/qubes-terminal`, which starts XFCE Terminal at the saved text zoom and calls `~/.local/bin/qubes-workspace`. The first launch on a fresh VM creates `main` with one pane. A Bash startup file runs Codex in the configured starting directory. Exiting Codex returns to a shell. Prefix shortcuts use the user's configured prefix, typically Ctrl+B.
 
+### Codex tab names
+
+Type `/rename Travel plans` in Codex and press Enter. The numbered tmux tab follows the chat name. Ctrl+B then comma still changes only the tab. An existing manual label survives a restart and changes to the chat name on the next Codex rename.
+
+The workspace saver checks for changes to the local Codex name index (`session_index.jsonl` under `CODEX_HOME`, normally `~/.codex`). It uses the full name from the newest entry, even if the pane title abbreviates it. It keeps the pane title intact for F8. A synced label is saved in the same private snapshot as other window names.
+
+Each window has one label. In a split window, rename the chat in the focused Codex pane. The saver checks the final thread ID in the pane title, accepts a unique abbreviated ID and skips missing or ambiguous matches. Use a printable name of up to 128 characters. If nothing changes, check `~/.local/bin/qubes-workspace status`, then run `/title activity thread-name project-name thread-id` in Codex and repeat `/rename`.
+
 ### Text zoom
 
 Use the usual XFCE controls, including Ctrl+Plus, Ctrl+Minus and Ctrl+0.
