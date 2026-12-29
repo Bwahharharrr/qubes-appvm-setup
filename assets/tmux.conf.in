@@ -1,6 +1,11 @@
 # Let two-finger scrolling move through tmux's pane history.
 set -g mouse on
 
+# Highlight the active window unless the user already chose a style.
+if-shell -F '#{==:#{window-status-current-style},default}' {
+    set -gw window-status-current-style 'fg=colour231,bg=colour18,bold'
+}
+
 # Send tmux copy-mode selections and explicit clipboard writes from Codex
 # (tmux load-buffer -w -) to the two local X11 selections. Keep ordinary
 # tmux buffers private. No Qubes inter-qube clipboard shortcuts are sent.

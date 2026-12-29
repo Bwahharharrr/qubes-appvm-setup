@@ -169,6 +169,10 @@ def run_tests(h, display_env=None):
         assert (h / "new").is_file()
         assert mux("show", "-gv", "history-limit") == "7654"
         assert mux("show", "-gv", "mouse") == "on"
+        highlight = "fg=colour231,bg=colour18,bold"
+        assert mux("show", "-gwv", "window-status-current-style") == highlight
+        assert mux("show", "-gwv", "window-status-style") == "default"
+        mux("set", "-gw", "window-status-current-style", "fg=red")
         binding = "direct/voice.py --open #{pane_id} #{client_pid}"
         assert binding in mux("list-keys", "-T", "root", "F8")
         assert "tmux-x11-copy" in mux("show-hooks", "-g", "after-load-buffer")
@@ -187,6 +191,8 @@ def run_tests(h, display_env=None):
         assert binding in mux("list-keys", "-T", "root", "F8")
         assert "Active tmux F8" in run(setup, "check", success=False)
         assert "Live main preserved" in run(setup, "install")
+        assert mux("show", "-gwv", "window-status-current-style") == "fg=red"
+        print("PASS active window highlighted by default and custom style preserved on reload")
         active = mux("list-keys", "-T", "root", "F8")
         assert binding in active and "display-popup" not in active
         assert mux("display-message", "-p", identity) == before
@@ -249,6 +255,7 @@ def run_tests(h, display_env=None):
         actual = mux("list-panes", "-s", "-F", fmt)
         assert actual == expected, (actual, expected)
         assert "Review work" == mux("display-message", "-p", "#{window_name}")
+        assert mux("show", "-gwv", "window-status-current-style") == highlight
         assert "bash" == mux("display-message", "-p", "-t", "main:3.0", "#{pane_current_command}")
         assert json.loads((h / "invocations").read_text().splitlines()[-1]) == [
             ["resume", TID],

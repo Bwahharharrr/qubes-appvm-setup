@@ -43,6 +43,7 @@ To start in a particular project on first launch, add `--start-dir "$HOME/path/t
 | Recover the previous selection | Ctrl+B then Shift+Y |
 | Detach without leaving programs | Ctrl+B then D |
 | New window or switch windows | Ctrl+B then C, or Ctrl+B then N / P |
+| Rename the current window | Ctrl+B then comma, type the name and press Enter |
 | Split horizontally or vertically | Ctrl+B then % for left/right, or Ctrl+B then " for top/bottom |
 | Save immediately | `~/.local/bin/qubes-workspace save` |
 | Check recent saves | `~/.local/bin/qubes-workspace status` |
@@ -52,6 +53,8 @@ Use Enter when you want the transcript saved as your message. The recorder uses 
 A and D skip the separate transcription step. Both send one message to the selected chat. Only D asks the model to show a transcript in its reply. For long notes the panel shows encoding progress as it prepares ordered audio clips of up to 15 minutes each. The one-hour recording limit is local. Delivery also depends on what the selected model and service accept. Typed messages and the built-in /voice mode are unaffected.
 
 The controls use a temporary pane **below the chat** in the same terminal. Hover over the chat and scroll without clicking, both while recording and during review. If you click into Codex, press F8 there once to return focus to the recorder. Detaching the recording client or switching tmux windows discards an unconfirmed recording. Finish or cancel it before saving a new workspace layout.
+
+The tmux status bar shows the active window in **bold white on deep blue** unless you already chose a custom style.
 
 Prefix examples assume tmux's standard Ctrl+B. Custom prefix settings survive installation.
 
