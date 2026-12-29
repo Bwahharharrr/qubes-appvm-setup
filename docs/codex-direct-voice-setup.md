@@ -48,7 +48,7 @@ Until confirmation the recorder holds microphone data in memory. It uploads noth
 
 **Long recordings.** The local limit is 60 minutes of audio. Reaching it opens review without sending. Recordings up to 90 seconds use WAV. Longer recordings use Opus in ordered clips of up to 15 minutes. A 31-minute recording produces clips of 15, 15 and 1 minute. Enter transcribes them individually and joins the text before preview and delivery. A and D prepare all clips first and send them together in one message. Encoding can take time. Watch the clip counter and elapsed time. Avoid pressing a second send key. The receiving service may have its own limits. A local test cannot verify acceptance by the live service.
 
-Switching tmux windows or detaching the originating terminal discards unconfirmed input. Keep the panel visible until you have finished. A zoomed split may temporarily expose other panes in the same window. Closing the recorder restores the original zoom when the source pane remains selected.
+Switching tmux windows or detaching the originating terminal discards unconfirmed input. After you confirm **A** or **D**, you can switch tmux windows in the same session while the audio is being prepared. The recorder checks the original pane and chat again before sending once. Keep the original client attached. For **Enter**, stay on the recording window through the transcript preview and delivery. A zoomed split may temporarily expose other panes in the same window. Closing the recorder restores the original zoom when the source pane remains selected.
 
 ## Verified on the source AppVM
 
@@ -271,7 +271,11 @@ class Problem(Exception):
     pass
 
 
-def event(action,*,chat=None,mode=None,seconds=None,count=None,route=None):
+class PanelClosed(Exception):
+    """The original client or pane no longer meets the recorder's requirements."""
+
+
+def event(action,*,chat=None,mode=None,seconds=None,count=None,route=None,reason=None,background=None):
     """Best-effort local diagnostics. Never log titles, messages or exception text."""
     if panel_state is None:
         return
@@ -280,7 +284,8 @@ def event(action,*,chat=None,mode=None,seconds=None,count=None,route=None):
                  window=panel_state.window,event=action)
         if chat:
             row["destination"]=hashlib.sha256(chat["id"].encode()).hexdigest()[:12]
-        for field,value in (("mode",mode),("seconds",seconds),("choices",count),("route",route)):
+        for field,value in (("mode",mode),("seconds",seconds),("choices",count),("route",route),
+                            ("reason",reason),("background",background)):
             if value is not None:
                 row[field]=value
         data=(json.dumps(row,separators=(",",":"))+"\n").encode()
@@ -338,23 +343,40 @@ class Panel:
         self.client=client
         self.zoom=zoom=="1"
         self.own=os.environ["TMUX_PANE"]
-        self.window=mux("display-message","-p","-t",self.own,"#{window_id}")
+        self.session,self.window=mux("display-message","-p","-t",self.own,
+                                     "#{session_id} #{window_id}").split()
         self.next_check=0
         mux("set-option","-p","-t",self.own,"remain-on-exit","off")
         self.check()
 
-    def check(self,force=False):
+    def check(self,force=False,*,direct=False):
         if not force and time.monotonic()<self.next_check:
             return
         self.next_check=time.monotonic()+.75
         try:
-            visible=mux("list-clients","-F","#{client_pid} #{window_id} #{window_zoomed_flag}")
-            if f"{self.client} {self.window} 0" not in visible.splitlines():
-                raise KeyboardInterrupt
-            if mux("display-message","-p","-t",self.pane,"#{window_id} #{pane_current_command}")!=self.window+" codex":
-                raise KeyboardInterrupt
+            clients=mux("list-clients","-F","#{client_pid} #{session_id} #{window_id}")
+            current=next((row.split() for row in clients.splitlines()
+                          if row.startswith(self.client+" ")),None)
+            if current is None:
+                raise PanelClosed("client_detached")
+            if len(current)!=3 or current[1]!=self.session:
+                raise PanelClosed("session_changed")
+            # A/D already confirmed the destination. Encoding can outlast a
+            # tab switch. Keep checking the original pane, never the new tab.
+            background=current[2]!=self.window
+            if background and not direct:
+                raise PanelClosed("window_hidden")
+            source=mux("display-message","-p","-t",self.pane,
+                       "#{session_id} #{window_id} #{pane_current_command} #{window_zoomed_flag}")
+            if source==f"{self.session} {self.window} codex 1":
+                raise PanelClosed("window_zoomed")
+            if source!=f"{self.session} {self.window} codex 0":
+                raise PanelClosed("pane_changed")
+            return background
+        except subprocess.TimeoutExpired:
+            raise PanelClosed("tmux_timeout") from None
         except subprocess.SubprocessError:
-            raise KeyboardInterrupt from None
+            raise PanelClosed("tmux_error") from None
 
     def restore(self):
         with contextlib.suppress(subprocess.SubprocessError):
@@ -1067,14 +1089,13 @@ def transcribe(pane,original,chat,data,progress):
     return "\n\n".join(parts)
 
 
-def deliver(pane,original,chat,items,progress):
+def deliver(pane,original,chat,items,progress,*,direct=False):
     progress("Rechecking the destination")
-    if panel_state:
-        panel_state.check(force=True)
+    background=panel_state.check(force=True,direct=direct) if panel_state else None
     with Client() as c:
         checked_chat(c,pane,original,chat)
         progress("Waiting for Codex to accept the message")
-        event("sending",chat=chat)
+        event("sending",chat=chat,background=background)
         try:
             reply=c.call("turn/start", {"threadId":chat["id"],"input":items,
                 "clientUserMessageId":str(uuid.uuid4())})
@@ -1103,11 +1124,13 @@ def send_direct(pane,original,chat,data,progress,*,request_transcript=True):
     if request_transcript:
         title+=" · "+DIRECT_REQUEST
     items=[{"type":"text","text":title,"text_elements":[]}]
+    if len(data)>90*BPS:
+        event("encoding",chat=chat)
     for pos in range(0,len(data),CLIP):
         if len(data)>CLIP:
             progress(f"Encoding clip {pos//CLIP+1}/{(len(data)+CLIP-1)//CLIP}")
         items.append(encode(memoryview(data)[pos:pos+CLIP],len(data)>90*BPS))
-    deliver(pane,original,chat,items,progress)
+    deliver(pane,original,chat,items,progress,direct=True)
 
 
 def preview(title,text):
@@ -1150,6 +1173,8 @@ def submit(pane,identity,chat,data,mode="enter"):
         return False
     text=run("Voice transcript",transcribe,pane,identity,chat,data)
     title="Voice transcript ("+stamp(len(data)/BPS)+")"
+    if panel_state:
+        panel_state.check(force=True)
     if not preview(title,text):
         return False
     items=[{"type":"text","text":title+"\n\n"+text,"text_elements":[]}]
@@ -1192,15 +1217,18 @@ def main():
             event("review_cancelled")
             return
         event("confirmed",mode=mode,chat=chat)
-        panel_state.check(force=True)
+        panel_state.check(force=True,direct=mode in ("a","d"))
         if not submit(pane,identity,chat,data,mode):
             event("preview_cancelled")
             return
         del data
         show("Codex received your transcript" if mode=="enter" else "Codex received your audio",label(chat),color=32)
         time.sleep(.6)
+    except PanelClosed as exc:
+        event("interrupted",reason=exc.args[0])
+        return
     except KeyboardInterrupt:
-        event("interrupted")
+        event("interrupted",reason="keyboard_interrupt")
         return
     except Exception as exc:
         event("blocked" if isinstance(exc,Problem) else "error")
@@ -1430,6 +1458,33 @@ with patch.object(voice,'Client') as client,patch.object(voice,'pane_title') as 
     else:
         raise SystemExit('A stale ID selected the only remaining chat')
 print('Duplicate names auto-routed by ID. Missing, switched and colliding IDs blocked delivery.')
+
+# Only confirmed direct audio can continue in another window of the same
+# client and session. In particular Enter still requires a visible preview.
+with patch.object(voice,'mux') as mux,patch.dict(os.environ,TMUX_PANE='%23'):
+    attached='12 $1 @3'
+    elsewhere='12 $1 @4'
+    original='$1 @3 codex 0'
+    mux.side_effect=['$1 @3','',attached,original]
+    panel=voice.Panel('%22','12','0')
+    mux.side_effect=[elsewhere,original]
+    require(panel.check(force=True,direct=True),'Expected a confirmed background send')
+    for direct,replies,reason in (
+            (False,[elsewhere],'window_hidden'),
+            (True,['123 $1 @3'],'client_detached'),
+            (True,['12 $2 @3'],'session_changed'),
+            (True,[elsewhere,'$1 @3 codex 1'],'window_zoomed'),
+            (True,[elsewhere,'$1 @4 codex 0'],'pane_changed'),
+            (True,[elsewhere,'$1 @3 bash 0'],'pane_changed'),
+            (True,[subprocess.TimeoutExpired('tmux',3)],'tmux_timeout')):
+        mux.side_effect=replies
+        try:
+            panel.check(force=True,direct=direct)
+        except voice.PanelClosed as exc:
+            require(exc.args==(reason,),'Wrong interruption reason')
+        else:
+            raise SystemExit('Recorder ignored '+reason)
+print('Verified visibility before confirmation, attached client, session, zoom, source pane and timeout checks.')
 
 with tempfile.TemporaryDirectory() as tmp,patch.object(voice,'panel_state') as state:
     state.pane,state.window='%22','@3'
@@ -1852,6 +1907,18 @@ voice.SOCKET=D/'probe.sock'
 endpoint=voice.SOCKET.stat()
 assert voice.SOCKET.is_socket() and (endpoint.st_dev,endpoint.st_ino)=={(endpoint.st_dev,endpoint.st_ino)!r}
 voice.CAPTURE=[sys.executable,'-I','-B','-c','import sys,time;sys.stdout.buffer.write(open(sys.argv[1],"rb").read());sys.stdout.buffer.flush();time.sleep(60)',str(D/'sample.raw')]
+# Hold the real encoder only when the test needs to switch windows mid-send.
+if (D/'hold-encoding').exists():
+ import time
+ encode=voice.encode
+ def delayed(*args):
+  (D/'encoding').touch()
+  deadline=time.monotonic()+10
+  while (D/'hold-encoding').exists():
+   assert time.monotonic()<deadline
+   time.sleep(.03)
+  return encode(*args)
+ voice.encode=delayed
 if {long_mode!r}:
  import hashlib
  voice.CAPTURE=[sys.executable,'-I','-B',{str(direct/'tests/trial.py')!r},{long_mode!r}]
@@ -2159,10 +2226,64 @@ voice.main()
   events=[json.loads(line) for line in path.read_text().splitlines()]
   latest=[r for r in events if r['pid']==events[-1]['pid']]
   assert [r['event'] for r in latest]==['opened','selected','review','confirmed','sending','accepted']
+  assert latest[-2]['background'] is False
   assert latest[1]['route']=='id' and latest[3]['mode']=='a'
   assert latest[-1]['pane']==new and latest[-1]['destination']==hashlib.sha256(other.encode()).hexdigest()[:12]
   assert all(s not in path.read_text() for s in (tid,other,'Notes','Checking a test','data:audio',where))
   print('Same names in two windows. F8 followed the pane ID, blocked a chat switch and sent only to the second chat.')
+
+  def switch_while_encoding(mode,replace_chat=False):
+   # Both chats have the same name and directory. Switching windows alone
+   # must preserve the destination. Changing the original chat must block it.
+   count=len(srv.requests)
+   (D/'hold-encoding').touch()
+   key()
+   wait('Stop and review')
+   read_for(.7)
+   key(b'\r')
+   wait('Confirm and send')
+   read_for(.55)
+   key(mode)
+   end=time.monotonic()+6
+   while not (D/'encoding').exists():
+    assert time.monotonic()<end
+    read_for(.1)
+   (D/'encoding').unlink()
+   command('previous-window')
+   assert command('display','-p','#{pane_id}')=='%0'
+   if replace_chat:
+    command('select-pane','-t',new,'-T',tagged(tid))
+   (D/'hold-encoding').unlink()
+   end=time.monotonic()+14
+   while True:
+    entries=[json.loads(line) for line in path.read_text().splitlines()]
+    last=[e for e in entries if e['pid']==entries[-1]['pid']]
+    if last[-1]['event'] in ('accepted','blocked','interrupted','error'):break
+    assert time.monotonic()<end,last
+    read_for(.12)
+   if replace_chat:
+    assert [e['event'] for e in last[-2:]]==['target_changed','blocked'],last
+    assert len(srv.requests)==count
+   else:
+    assert [e['event'] for e in last[-2:]]==['sending','accepted'],last
+    assert last[-2]['background'] and last[-1]['destination']==latest[-1]['destination']
+    read_for(1.3)
+    assert len(srv.requests)==count+1
+    content=[x for x in srv.requests[-1]['input'] if x.get('role')=='user'][-1]['content']
+    assert (voice.DIRECT_REQUEST in json.dumps(content))==(mode==b'd')
+    assert voice.encode(pcm,False)['url'] in json.dumps(content)
+   assert command('display','-p','#{pane_id}')=='%0', 'Background send stole focus'
+   command('next-window')
+   if replace_chat:
+    key(b'\x1b')
+    command('select-pane','-t',new,'-T',tagged(other))
+   wait_layout('#{window_panes}','1')
+  switch_while_encoding(b'a')
+  switch_while_encoding(b'd')
+  switch_while_encoding(b'a',replace_chat=True)
+  turns=watch.call('thread/read',dict(threadId=other,includeTurns=True))['thread']['turns']
+  assert len(turns)==3 and len(srv.requests)==7 and not (D/'pane-input').exists()
+  print('Tab switches during A and D delivered once to the original chat. A replaced chat blocked delivery.')
   command('kill-window','-t',new)
   assert command('display','-p','#{pane_id}')=='%0'
   key()
@@ -2189,7 +2310,8 @@ voice.main()
    time.sleep(.1)
   assert command('display','-p','#{window_panes}')=='1'
   assert command('display','-p','#{window_layout}')==layout
-  assert len(srv.requests)==5 and not (D/'pane-input').exists()
+  assert len(srv.requests)==7 and not (D/'pane-input').exists()
+  assert json.loads(path.read_text().splitlines()[-1])['reason']=='client_detached'
   print('F8 refocuses a single recorder. Detach discards unconfirmed audio and restores the layout.')
  finally:
   command('kill-server')

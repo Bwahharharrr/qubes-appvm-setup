@@ -63,7 +63,11 @@ class Problem(Exception):
     pass
 
 
-def event(action,*,chat=None,mode=None,seconds=None,count=None,route=None):
+class PanelClosed(Exception):
+    """The original client or pane no longer meets the recorder's requirements."""
+
+
+def event(action,*,chat=None,mode=None,seconds=None,count=None,route=None,reason=None,background=None):
     """Best-effort local diagnostics. Never log titles, messages or exception text."""
     if panel_state is None:
         return
@@ -72,7 +76,8 @@ def event(action,*,chat=None,mode=None,seconds=None,count=None,route=None):
                  window=panel_state.window,event=action)
         if chat:
             row["destination"]=hashlib.sha256(chat["id"].encode()).hexdigest()[:12]
-        for field,value in (("mode",mode),("seconds",seconds),("choices",count),("route",route)):
+        for field,value in (("mode",mode),("seconds",seconds),("choices",count),("route",route),
+                            ("reason",reason),("background",background)):
             if value is not None:
                 row[field]=value
         data=(json.dumps(row,separators=(",",":"))+"\n").encode()
@@ -130,23 +135,40 @@ class Panel:
         self.client=client
         self.zoom=zoom=="1"
         self.own=os.environ["TMUX_PANE"]
-        self.window=mux("display-message","-p","-t",self.own,"#{window_id}")
+        self.session,self.window=mux("display-message","-p","-t",self.own,
+                                     "#{session_id} #{window_id}").split()
         self.next_check=0
         mux("set-option","-p","-t",self.own,"remain-on-exit","off")
         self.check()
 
-    def check(self,force=False):
+    def check(self,force=False,*,direct=False):
         if not force and time.monotonic()<self.next_check:
             return
         self.next_check=time.monotonic()+.75
         try:
-            visible=mux("list-clients","-F","#{client_pid} #{window_id} #{window_zoomed_flag}")
-            if f"{self.client} {self.window} 0" not in visible.splitlines():
-                raise KeyboardInterrupt
-            if mux("display-message","-p","-t",self.pane,"#{window_id} #{pane_current_command}")!=self.window+" codex":
-                raise KeyboardInterrupt
+            clients=mux("list-clients","-F","#{client_pid} #{session_id} #{window_id}")
+            current=next((row.split() for row in clients.splitlines()
+                          if row.startswith(self.client+" ")),None)
+            if current is None:
+                raise PanelClosed("client_detached")
+            if len(current)!=3 or current[1]!=self.session:
+                raise PanelClosed("session_changed")
+            # A/D already confirmed the destination. Encoding can outlast a
+            # tab switch. Keep checking the original pane, never the new tab.
+            background=current[2]!=self.window
+            if background and not direct:
+                raise PanelClosed("window_hidden")
+            source=mux("display-message","-p","-t",self.pane,
+                       "#{session_id} #{window_id} #{pane_current_command} #{window_zoomed_flag}")
+            if source==f"{self.session} {self.window} codex 1":
+                raise PanelClosed("window_zoomed")
+            if source!=f"{self.session} {self.window} codex 0":
+                raise PanelClosed("pane_changed")
+            return background
+        except subprocess.TimeoutExpired:
+            raise PanelClosed("tmux_timeout") from None
         except subprocess.SubprocessError:
-            raise KeyboardInterrupt from None
+            raise PanelClosed("tmux_error") from None
 
     def restore(self):
         with contextlib.suppress(subprocess.SubprocessError):
@@ -859,14 +881,13 @@ def transcribe(pane,original,chat,data,progress):
     return "\n\n".join(parts)
 
 
-def deliver(pane,original,chat,items,progress):
+def deliver(pane,original,chat,items,progress,*,direct=False):
     progress("Rechecking the destination")
-    if panel_state:
-        panel_state.check(force=True)
+    background=panel_state.check(force=True,direct=direct) if panel_state else None
     with Client() as c:
         checked_chat(c,pane,original,chat)
         progress("Waiting for Codex to accept the message")
-        event("sending",chat=chat)
+        event("sending",chat=chat,background=background)
         try:
             reply=c.call("turn/start", {"threadId":chat["id"],"input":items,
                 "clientUserMessageId":str(uuid.uuid4())})
@@ -895,11 +916,13 @@ def send_direct(pane,original,chat,data,progress,*,request_transcript=True):
     if request_transcript:
         title+=" · "+DIRECT_REQUEST
     items=[{"type":"text","text":title,"text_elements":[]}]
+    if len(data)>90*BPS:
+        event("encoding",chat=chat)
     for pos in range(0,len(data),CLIP):
         if len(data)>CLIP:
             progress(f"Encoding clip {pos//CLIP+1}/{(len(data)+CLIP-1)//CLIP}")
         items.append(encode(memoryview(data)[pos:pos+CLIP],len(data)>90*BPS))
-    deliver(pane,original,chat,items,progress)
+    deliver(pane,original,chat,items,progress,direct=True)
 
 
 def preview(title,text):
@@ -942,6 +965,8 @@ def submit(pane,identity,chat,data,mode="enter"):
         return False
     text=run("Voice transcript",transcribe,pane,identity,chat,data)
     title="Voice transcript ("+stamp(len(data)/BPS)+")"
+    if panel_state:
+        panel_state.check(force=True)
     if not preview(title,text):
         return False
     items=[{"type":"text","text":title+"\n\n"+text,"text_elements":[]}]
@@ -984,15 +1009,18 @@ def main():
             event("review_cancelled")
             return
         event("confirmed",mode=mode,chat=chat)
-        panel_state.check(force=True)
+        panel_state.check(force=True,direct=mode in ("a","d"))
         if not submit(pane,identity,chat,data,mode):
             event("preview_cancelled")
             return
         del data
         show("Codex received your transcript" if mode=="enter" else "Codex received your audio",label(chat),color=32)
         time.sleep(.6)
+    except PanelClosed as exc:
+        event("interrupted",reason=exc.args[0])
+        return
     except KeyboardInterrupt:
-        event("interrupted")
+        event("interrupted",reason="keyboard_interrupt")
         return
     except Exception as exc:
         event("blocked" if isinstance(exc,Problem) else "error")

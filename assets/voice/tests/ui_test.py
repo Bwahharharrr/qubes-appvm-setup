@@ -69,6 +69,18 @@ voice.SOCKET=D/'probe.sock'
 endpoint=voice.SOCKET.stat()
 assert voice.SOCKET.is_socket() and (endpoint.st_dev,endpoint.st_ino)=={(endpoint.st_dev,endpoint.st_ino)!r}
 voice.CAPTURE=[sys.executable,'-I','-B','-c','import sys,time;sys.stdout.buffer.write(open(sys.argv[1],"rb").read());sys.stdout.buffer.flush();time.sleep(60)',str(D/'sample.raw')]
+# Hold the real encoder only when the test needs to switch windows mid-send.
+if (D/'hold-encoding').exists():
+ import time
+ encode=voice.encode
+ def delayed(*args):
+  (D/'encoding').touch()
+  deadline=time.monotonic()+10
+  while (D/'hold-encoding').exists():
+   assert time.monotonic()<deadline
+   time.sleep(.03)
+  return encode(*args)
+ voice.encode=delayed
 if {long_mode!r}:
  import hashlib
  voice.CAPTURE=[sys.executable,'-I','-B',{str(direct/'tests/trial.py')!r},{long_mode!r}]
@@ -376,10 +388,64 @@ voice.main()
   events=[json.loads(line) for line in path.read_text().splitlines()]
   latest=[r for r in events if r['pid']==events[-1]['pid']]
   assert [r['event'] for r in latest]==['opened','selected','review','confirmed','sending','accepted']
+  assert latest[-2]['background'] is False
   assert latest[1]['route']=='id' and latest[3]['mode']=='a'
   assert latest[-1]['pane']==new and latest[-1]['destination']==hashlib.sha256(other.encode()).hexdigest()[:12]
   assert all(s not in path.read_text() for s in (tid,other,'Notes','Checking a test','data:audio',where))
   print('Same names in two windows. F8 followed the pane ID, blocked a chat switch and sent only to the second chat.')
+
+  def switch_while_encoding(mode,replace_chat=False):
+   # Both chats have the same name and directory. Switching windows alone
+   # must preserve the destination. Changing the original chat must block it.
+   count=len(srv.requests)
+   (D/'hold-encoding').touch()
+   key()
+   wait('Stop and review')
+   read_for(.7)
+   key(b'\r')
+   wait('Confirm and send')
+   read_for(.55)
+   key(mode)
+   end=time.monotonic()+6
+   while not (D/'encoding').exists():
+    assert time.monotonic()<end
+    read_for(.1)
+   (D/'encoding').unlink()
+   command('previous-window')
+   assert command('display','-p','#{pane_id}')=='%0'
+   if replace_chat:
+    command('select-pane','-t',new,'-T',tagged(tid))
+   (D/'hold-encoding').unlink()
+   end=time.monotonic()+14
+   while True:
+    entries=[json.loads(line) for line in path.read_text().splitlines()]
+    last=[e for e in entries if e['pid']==entries[-1]['pid']]
+    if last[-1]['event'] in ('accepted','blocked','interrupted','error'):break
+    assert time.monotonic()<end,last
+    read_for(.12)
+   if replace_chat:
+    assert [e['event'] for e in last[-2:]]==['target_changed','blocked'],last
+    assert len(srv.requests)==count
+   else:
+    assert [e['event'] for e in last[-2:]]==['sending','accepted'],last
+    assert last[-2]['background'] and last[-1]['destination']==latest[-1]['destination']
+    read_for(1.3)
+    assert len(srv.requests)==count+1
+    content=[x for x in srv.requests[-1]['input'] if x.get('role')=='user'][-1]['content']
+    assert (voice.DIRECT_REQUEST in json.dumps(content))==(mode==b'd')
+    assert voice.encode(pcm,False)['url'] in json.dumps(content)
+   assert command('display','-p','#{pane_id}')=='%0', 'Background send stole focus'
+   command('next-window')
+   if replace_chat:
+    key(b'\x1b')
+    command('select-pane','-t',new,'-T',tagged(other))
+   wait_layout('#{window_panes}','1')
+  switch_while_encoding(b'a')
+  switch_while_encoding(b'd')
+  switch_while_encoding(b'a',replace_chat=True)
+  turns=watch.call('thread/read',dict(threadId=other,includeTurns=True))['thread']['turns']
+  assert len(turns)==3 and len(srv.requests)==7 and not (D/'pane-input').exists()
+  print('Tab switches during A and D delivered once to the original chat. A replaced chat blocked delivery.')
   command('kill-window','-t',new)
   assert command('display','-p','#{pane_id}')=='%0'
   key()
@@ -406,7 +472,8 @@ voice.main()
    time.sleep(.1)
   assert command('display','-p','#{window_panes}')=='1'
   assert command('display','-p','#{window_layout}')==layout
-  assert len(srv.requests)==5 and not (D/'pane-input').exists()
+  assert len(srv.requests)==7 and not (D/'pane-input').exists()
+  assert json.loads(path.read_text().splitlines()[-1])['reason']=='client_detached'
   print('F8 refocuses a single recorder. Detach discards unconfirmed audio and restores the layout.')
  finally:
   command('kill-server')

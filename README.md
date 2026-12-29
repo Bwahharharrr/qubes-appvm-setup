@@ -56,6 +56,8 @@ A and D skip the separate transcription step. Both send one message to the selec
 
 The controls use a temporary pane **below the chat** in the same terminal. Hover over the chat and scroll without clicking, both while recording and during review. If you click into Codex, press F8 there once to return focus to the recorder. Detaching the recording client or switching tmux windows discards an unconfirmed recording. Finish or cancel it before saving a new workspace layout.
 
+After you confirm **A** or **D**, you can switch tmux windows in the same session while the audio is being prepared. The recorder checks the original pane and chat again before sending once. Keep the original client attached. For **Enter**, stay on the recording window through the transcript preview and delivery.
+
 The tmux status bar shows the active window in **bold white on deep blue** unless you already chose a custom style. Page Up and Page Down wrap between the first and last windows. In tmux copy mode they still scroll through history.
 
 In the Qubes `main` workspace, `/rename` updates the numbered tab within a second or two. A manual tmux label stays until the next rename of that chat. The link uses the same final `thread-id` field as F8. See [tab names](docs/workspace.md#codex-tab-names) for split windows and custom titles.

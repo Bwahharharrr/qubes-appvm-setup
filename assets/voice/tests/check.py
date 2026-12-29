@@ -207,6 +207,33 @@ with patch.object(voice,'Client') as client,patch.object(voice,'pane_title') as 
         raise SystemExit('A stale ID selected the only remaining chat')
 print('Duplicate names auto-routed by ID. Missing, switched and colliding IDs blocked delivery.')
 
+# Only confirmed direct audio can continue in another window of the same
+# client and session. In particular Enter still requires a visible preview.
+with patch.object(voice,'mux') as mux,patch.dict(os.environ,TMUX_PANE='%23'):
+    attached='12 $1 @3'
+    elsewhere='12 $1 @4'
+    original='$1 @3 codex 0'
+    mux.side_effect=['$1 @3','',attached,original]
+    panel=voice.Panel('%22','12','0')
+    mux.side_effect=[elsewhere,original]
+    require(panel.check(force=True,direct=True),'Expected a confirmed background send')
+    for direct,replies,reason in (
+            (False,[elsewhere],'window_hidden'),
+            (True,['123 $1 @3'],'client_detached'),
+            (True,['12 $2 @3'],'session_changed'),
+            (True,[elsewhere,'$1 @3 codex 1'],'window_zoomed'),
+            (True,[elsewhere,'$1 @4 codex 0'],'pane_changed'),
+            (True,[elsewhere,'$1 @3 bash 0'],'pane_changed'),
+            (True,[subprocess.TimeoutExpired('tmux',3)],'tmux_timeout')):
+        mux.side_effect=replies
+        try:
+            panel.check(force=True,direct=direct)
+        except voice.PanelClosed as exc:
+            require(exc.args==(reason,),'Wrong interruption reason')
+        else:
+            raise SystemExit('Recorder ignored '+reason)
+print('Verified visibility before confirmation, attached client, session, zoom, source pane and timeout checks.')
+
 with tempfile.TemporaryDirectory() as tmp,patch.object(voice,'panel_state') as state:
     state.pane,state.window='%22','@3'
     path=Path(tmp)/'private/events.jsonl'

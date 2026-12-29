@@ -73,6 +73,8 @@ If you click into the chat, press F8 there to refocus the same recorder. The pan
 
 ### Sending a message
 
+After you confirm **A** or **D**, you can switch tmux windows in the same session while the audio is being prepared. The recorder checks the original pane and chat again before sending once. Keep the original client attached. For **Enter**, stay on the recording window through the transcript preview and delivery.
+
 Audio stays in local memory while you record and review. Recording stops at one hour for review. Pauses never trigger a send. The following keys apply **at review** and contact the selected service. Try them only with material you intend to send.
 
 | Key | What happens |

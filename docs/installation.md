@@ -160,6 +160,10 @@ tail -n 24 "$HOME/.local/state/codex-dictation/events.jsonl"
 
 Each attempt uses a recorder process ID and Unix timestamps. The events identify the tmux window and pane, selection method, a short hash of the chat ID, duration in seconds, confirmation key and outcome. Match the process ID and timestamps to follow one attempt. `accepted` means the local Codex server returned a turn ID. The model may still be working. If the receipt is uncertain, check the chosen chat. The recorder never retries automatically.
 
+After **A** or **D**, switching tabs in the same tmux session allows the send to finish in the original chat. The test suite switches tabs while the encoder is busy and checks both send keys, then replaces the source chat to verify that delivery stops. Keep the original terminal attached. Stay on the recorder during capture, review and the **Enter** transcript preview.
+
+For messages over 90 seconds, `encoding` marks the start of Opus compression. On `sending`, `background` indicates whether the client was viewing another tab at the delivery check. An `interrupted` event now gives a reason, such as `window_hidden`, `client_detached`, `session_changed`, `window_zoomed`, `pane_changed`, `tmux_timeout`, `tmux_error` or `keyboard_interrupt`. If the recorder exits before `sending`, it has no saved audio to recover.
+
 The recorder creates a private file with mode 0600, clears it at 128 KiB and skips logging if it cannot write safely. It omits audio, transcripts, chat titles, paths, full IDs and error messages. The file stays on this device and can be removed when the recorder is closed.
 
 ### Optional long recording check
