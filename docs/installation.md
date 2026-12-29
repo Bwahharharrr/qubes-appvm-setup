@@ -56,13 +56,26 @@ An archive has no Git metadata. To update, transfer a fresh archive to a new dir
 
 ### Live activation and restarts
 
-Every installation reloads the managed fragment on a running tmux server, even when the files already match. Both install and check verify mouse support, F8, the clipboard command, hook 72 and prefix Y. They also flag Codex panes without mouse tracking or the alternate screen. The check command only inspects state. With no server, the first launch applies the settings.
+Every installation reloads the managed fragment on a running tmux server, even when the files already match. Both install and check verify mouse support, Page Up and Page Down, F8, the clipboard command, hook 72 and prefix Y. They also flag Codex panes without mouse tracking or the alternate screen. The check command only inspects state. With no server, the first launch applies the settings.
 
 - If the live checks pass, leave tmux and Codex running. The next F8 panel and clipboard action use the installed helpers. Bash and autostart changes apply to new shells and future desktop logins.
 - New Codex processes use the saved title format. To enable ID matching in existing panes with the default title, run `/title activity thread-name project-name thread-id` once in each open Codex prompt. No restart is required. The recorder never types into the chat.
 - When the workspace saver changes, the installer saves the layout, verifies the lock holder and replaces just the old saver process. After ten seconds check `~/.local/bin/qubes-workspace status`. If the installer could not verify the old saver, resolve the warning before recording or restart the AppVM at the next safe opportunity. A previous saver could include the temporary recorder pane in a snapshot.
 - If a binding is missing, rerun `./setup install` and check for conflicting overrides. For a pane warning, retry at the normal Codex prompt and inspect session mouse settings and CLI launch flags.
 - When a change genuinely requires a fresh process, save the workspace and verify the snapshot first. Restart only the affected component when safe, resume the intended chat and rerun `./setup check` and `qubes-workspace status`. If doing so would interrupt active work, discard input or end the installing agent's session, report the specific blocker and arrange a safe handoff. The installer never kills live panes or the server automatically.
+
+### Switching numbered tmux tabs
+
+The Qubes installer loads these bindings from `~/.config/qubes-vm-setup/tmux.conf` automatically. No extra lines are needed in `~/.tmux.conf`. On an existing AppVM, follow the [update steps](../README.md#maintenance) and review any conflicting shortcuts listed by `./setup install --dry-run`.
+
+```tmux
+bind-key -n PageUp previous-window
+bind-key -n PageDown next-window
+```
+
+With two or more windows open, press **Page Up** for the previous window or **Page Down** for the next. The highlight wraps at either end. These keys work without Ctrl+B in all tmux windows, including Codex and shells. Use the mouse wheel or two fingers to scroll in Codex. In tmux copy mode, both keys still page through history.
+
+To check the live bindings, run `tmux list-keys -T root PageUp` and `tmux list-keys -T root PageDown`. tmux may display the key names as `PPage` and `NPage` respectively.
 
 ### Migrating an existing tmux workspace
 

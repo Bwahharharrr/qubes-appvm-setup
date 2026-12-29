@@ -55,6 +55,13 @@ def run_tests(h, display_env=None):
     def mux(*args):
         return run("tmux", *args)
 
+    def check_page_keys():
+        for key, action, scroll in (("PageUp", "previous-window", "page-up"),
+                                    ("PageDown", "next-window", "page-down")):
+            assert mux("list-keys", "-T", "root", key).endswith(" " + action)
+            for table in ("copy-mode", "copy-mode-vi"):
+                assert mux("list-keys", "-T", table, key).endswith(" " + scroll)
+
     def wait(check, seconds=8):
         until = time.monotonic() + seconds
         while time.monotonic() < until:
@@ -97,6 +104,8 @@ def run_tests(h, display_env=None):
     assert "Would update" in preview and "Review before replacement:" in preview
     assert "Unindexed after-load-buffer" in preview
     assert codex_config.read_text() == original_codex
+    config.write_text(initial + "bind-key -n PageUp copy-mode -u\n")
+    assert "Review before replacement:" in run(setup, "install", "--dry-run")
     config.write_text(initial)
     assert not app.exists()
     run(setup, "install", "--start-dir", wd)
@@ -169,6 +178,7 @@ def run_tests(h, display_env=None):
         assert (h / "new").is_file()
         assert mux("show", "-gv", "history-limit") == "7654"
         assert mux("show", "-gv", "mouse") == "on"
+        check_page_keys()
         highlight = "fg=colour231,bg=colour18,bold"
         assert mux("show", "-gwv", "window-status-current-style") == highlight
         assert mux("show", "-gwv", "window-status-style") == "default"
@@ -182,8 +192,11 @@ def run_tests(h, display_env=None):
         # Repair live drift without losing the session or replacing the pane process.
         identity = "#{pid} #{session_id} #{pane_pid}"
         before = mux("display-message", "-p", identity)
+        mux("unbind-key", "-T", "root", "PageUp")
+        mux("bind-key", "-T", "root", "PageDown", "previous-window")
         mux("unbind-key", "-T", "root", "F8")
         drift = run(setup, "check", success=False)
+        assert "Active tmux PageUp" in drift and "Active tmux PageDown" in drift, drift
         assert "Active tmux F8" in drift, drift
         # A popup pointing to the correct path still blocks chat scrolling.
         mux("bind-key", "-T", "root", "F8", "display-popup", "-E",
@@ -191,6 +204,8 @@ def run_tests(h, display_env=None):
         assert binding in mux("list-keys", "-T", "root", "F8")
         assert "Active tmux F8" in run(setup, "check", success=False)
         assert "Live main preserved" in run(setup, "install")
+        check_page_keys()
+        print("PASS repaired Page Up and Page Down window switching and kept copy-mode scrolling")
         assert mux("show", "-gwv", "window-status-current-style") == "fg=red"
         print("PASS active window highlighted by default and custom style preserved on reload")
         active = mux("list-keys", "-T", "root", "F8")
@@ -255,6 +270,7 @@ def run_tests(h, display_env=None):
         actual = mux("list-panes", "-s", "-F", fmt)
         assert actual == expected, (actual, expected)
         assert "Review work" == mux("display-message", "-p", "#{window_name}")
+        check_page_keys()
         assert mux("show", "-gwv", "window-status-current-style") == highlight
         assert "bash" == mux("display-message", "-p", "-t", "main:3.0", "#{pane_current_command}")
         assert json.loads((h / "invocations").read_text().splitlines()[-1]) == [

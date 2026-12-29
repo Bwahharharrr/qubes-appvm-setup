@@ -413,6 +413,8 @@ def verify_live(tmux):
     helper = str(HOME / ".local/libexec/tmux-x11-copy")
     checks = [
         (["show-options", "-gv", "mouse"], "on"),
+        (["list-keys", "-T", "root", "PageUp"], "previous-window"),
+        (["list-keys", "-T", "root", "PageDown"], "next-window"),
         (["list-keys", "-T", "root", "F8"],
          str(VOICE / "voice.py") + " --open #{pane_id} #{client_pid}"),
         (["show-hooks", "-g", "after-load-buffer[72]"], helper),
@@ -479,7 +481,9 @@ def install(args):
         print("[warn] Unindexed after-load-buffer hook. Review duplicate clipboard writes before using --replace.")
     if MANAGED not in original and files[FRAGMENT][0] not in original:
         if legacy_hook or re.search(
-            r"(?m)^(?!\s*#).*(?:\bF8\b|(?:after-load-buffer|client-attached)\[72\]|copy-command|bind(?:-key)? Y |codex-dictation/.+conf)",
+            r"(?m)^(?!\s*#).*(?:\bF8\b|(?:after-load-buffer|client-attached)\[72\]|copy-command|"
+            r"\bbind(?:-key)?\s+(?:-n|-T\s+root)\s+(?:PageUp|PageDown|[PN]Page)\b|"
+            r"bind(?:-key)? Y |codex-dictation/.+conf)",
             original,
         ):
             conflicts.append(tmux_config())

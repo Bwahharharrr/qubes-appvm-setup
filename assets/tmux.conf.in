@@ -1,6 +1,10 @@
 # Let two-finger scrolling move through tmux's pane history.
 set -g mouse on
 
+# Switch numbered windows without a prefix. Copy mode keeps its page keys.
+bind-key -n PageUp previous-window
+bind-key -n PageDown next-window
+
 # Highlight the active window unless the user already chose a style.
 if-shell -F '#{==:#{window-status-current-style},default}' {
     set -gw window-status-current-style 'fg=colour231,bg=colour18,bold'
