@@ -251,8 +251,40 @@ def run_tests(h, display_env=None):
         record_name(other, "Updated")
         wait(lambda: label("main:1") == "Updated")
         assert label("main:0") == "Next name"
-        mux("kill-window", "-t", "main:1")
         print("PASS chat renames follow full and shortened IDs, preserve overrides and skip ambiguity")
+
+        # A running chat predating setup has no title ID until it is reopened.
+        # Its verified resume argument and exact visible name must agree.
+        def legacy_title(name):
+            mux("select-pane", "-t", "main:0", "-T", "⠋ " + name + " | " + wd.name)
+
+        legacy_title("Trading UI")
+        mux("select-pane", "-t", "main:1", "-T", "Trading UI | " + wd.name)
+        record_name(TID, "Trading UI")
+        wait(lambda: label("main:0") == "Trading UI")
+        assert label("main:1") == "Updated"  # same title, no resume ID
+        mux("rename-window", "-t", "main:0", "Keep me")
+        record_name(TID, "Wrong chat")
+        time.sleep(1)
+        assert label("main:0") == "Keep me"
+        # The name record can arrive before the pane title.
+        record_name(TID, "Next | Name")
+        time.sleep(1)
+        legacy_title("Next | Name")
+        wait(lambda: label("main:0") == "Next | Name")
+        record_name(TID, "Late title")
+        time.sleep(1)
+        mux("rename-window", "-t", "main:0", "Manual override")
+        legacy_title("Late title")
+        time.sleep(1)
+        assert label("main:0") == "Manual override"
+        mux("select-pane", "-t", "main:0", "-T", "Unrelated | " + other)
+        record_name(TID, "Unrelated")
+        time.sleep(1)
+        assert label("main:0") == "Manual override"  # explicit ID beats stale argv
+        assert mux("display-message", "-p", identity) == before
+        mux("kill-window", "-t", "main:1")
+        print("PASS existing resumed pane follows renames without title ID and ignores mismatched chats")
 
         mux("split-window", "-h", "-c", str(h))
         mux("split-window", "-v", "-c", str(wd))

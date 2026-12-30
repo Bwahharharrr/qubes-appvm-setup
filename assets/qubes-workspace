@@ -63,16 +63,20 @@ class TabNames:
     def __init__(self):
         self.stamp = None
         self.previous = None
+        self.pending = {}
 
     def refresh(self):
         try:
             info = NAME_INDEX.stat()
         except FileNotFoundError:
             self.previous = {}
+            self.pending.clear()
             self.stamp = None
             return
         stamp = (info.st_ino, info.st_size, info.st_mtime_ns)
         if self.stamp == stamp:
+            if self.pending:
+                self.apply(set())
             return
 
         # The index is an append-only name history, separate from chat messages.
@@ -93,25 +97,52 @@ class TabNames:
         if previous is None or previous == names:
             return
 
-        # Use the focused pane of each window, even when another tab is selected.
-        # Never infer a chat from a folder, a window number or the text of a prompt.
-        fields = "#{pane_id} #{pane_current_command}"
+        self.apply({tid for tid in names if names[tid] != previous.get(tid)})
+
+    def apply(self, changed):
+        # A rename can reach the index just before the terminal updates its title.
+        # Retry only that pane and only while its existing tab label is unchanged.
+        names = self.previous
+        waiting, self.pending = self.pending, {}
+        fields = "#{pane_id} #{pane_tty} #{pane_current_command}"
         for row in mux("list-windows", "-t", TARGET, "-F", fields).splitlines():
-            pane, _, command = row.partition(" ")
-            if command != "codex":
+            pane, tty, command = row.split(" ", 2)
+            if command != "codex" or not (changed or pane in waiting):
                 continue
             title = mux("display-message", "-p", "-t", pane, "#{pane_title}", optional=True)
-            field = (title or "").rsplit(" | ", 1)[-1]
-            # Codex 0.180 displays 29 characters of the ID followed by three dots.
+            if not title:
+                continue
+            field = title.rsplit(" | ", 1)[-1]
+            # An explicit title ID always wins over the original resume command.
             if len(field) == 32 and field.endswith("..."):
                 matches = [tid for tid in names if tid.startswith(field[:-3])]
                 if len(matches) != 1:
                     continue
                 field = matches[0]
-            if field in names and names[field] != previous.get(field):
-                name = names[field][0]
-                if name.isprintable() and 0 < len(name) <= 128:
-                    rename_window(pane, name)
+            explicit = UUID.fullmatch(field)
+            tid = field if explicit else running_thread(tty)
+            if tid not in names:
+                continue
+            name = names[tid][0]
+            if not name.isprintable() or not 0 < len(name) <= 128:
+                continue
+            if tid not in changed:
+                prior, label, deadline = waiting.get(pane, (None, None, 0))
+                if prior != tid or time.monotonic() >= deadline:
+                    continue
+                if label != mux("display-message", "-p", "-t", pane, "#{window_name}"):
+                    continue
+            if not explicit:
+                # An old pane may still be using the pre-install title format.
+                # A resume argument alone can be stale after switching chats.
+                cwd = mux("display-message", "-p", "-t", pane, "#{pane_current_path}")
+                if not voice_helper().title_matches(title, dict(name=name, cwd=cwd)):
+                    if tid in changed:
+                        label = mux("display-message", "-p", "-t", pane, "#{window_name}")
+                        deadline = time.monotonic() + 3
+                    self.pending[pane] = (tid, label, deadline)
+                    continue
+            rename_window(pane, name)
 
 
 def directory(path):
@@ -151,18 +182,23 @@ def running_thread(tty):
     return None
 
 
+def voice_helper():
+    sys.path.insert(0, str(HOME / ".local/opt/codex-dictation/direct"))
+    try:
+        import voice
+        return voice
+    finally:
+        sys.path.pop(0)
+
+
 def resolve_chats(panes):
     """Match open chats by explicit ID or an unambiguous project directory."""
     if not panes:
         return
     # This uses only metadata from the local server. Never write chat text or titles.
     try:
-        sys.path.insert(0, str(HOME / ".local/opt/codex-dictation/direct"))
-        import voice
-
-        sys.path.pop(0)
         chats = {}
-        with voice.Client() as client:
+        with voice_helper().Client() as client:
             for tid in list(client.items("thread/loaded/list")):
                 if not UUID.fullmatch(tid):
                     continue
@@ -375,8 +411,8 @@ def watch():
             # A name check normally costs one stat. Keep snapshots on their own timer.
             try:
                 tabs.refresh()
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-                pass  # A missing index or closing pane must not stop layout saves.
+            except (ImportError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                pass  # A missing helper, index or closing pane must not stop layout saves.
             time.sleep(0.5)
             if time.monotonic() < next_save:
                 continue

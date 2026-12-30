@@ -10,7 +10,11 @@ Type `/rename Travel plans` in Codex and press Enter. The numbered tmux tab foll
 
 The workspace saver checks for changes to the local Codex name index (`session_index.jsonl` under `CODEX_HOME`, normally `~/.codex`). It uses the full name from the newest entry, even if the pane title abbreviates it. It keeps the pane title intact for F8. A synced label is saved in the same private snapshot as other window names.
 
-Each window has one label. In a split window, rename the chat in the focused Codex pane. The saver checks the final thread ID in the pane title, accepts a unique abbreviated ID and skips missing or ambiguous matches. Use a printable name of up to 128 characters. If nothing changes, check `~/.local/bin/qubes-workspace status`, then run `/title activity thread-name project-name thread-id` in Codex and repeat `/rename`.
+Each window has one label. In a split window, rename the chat in the focused Codex pane. The saver checks the final thread ID in the pane title and accepts a unique abbreviated ID. An ambiguous ID always blocks a rename.
+
+An older pane may still show just the chat and project names. In that case the saver checks the exact UUID from the foreground `codex resume` command and waits up to three seconds for the pane title to match the new chat name. A manual tab rename during that wait wins. No chat messages are read.
+
+Use a printable name of up to 128 characters. If nothing changes, check `~/.local/bin/qubes-workspace status`, then run `/title activity thread-name project-name thread-id` in Codex and repeat `/rename`. This also covers panes without a resume UUID or with truncated names.
 
 ### Text zoom
 
