@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -108,7 +109,29 @@ def run_tests(h, display_env=None):
     assert "Review before replacement:" in run(setup, "install", "--dry-run")
     config.write_text(initial)
     assert not app.exists()
+    wrapper = exe / "f8-ssh"
+    run(setup, "install", "--client-only", "--dry-run")
+    assert not wrapper.exists()
+    run(setup, "install", "--client-only")
+    standalone = wrapper.read_bytes()
+    assert not app.exists() and config.read_text() == initial and codex_config.read_text() == original_codex
+    wrapper.write_bytes(b"local edit")
+    run(setup, "rollback", "--client-only", success=False)
+    assert wrapper.read_bytes() == b"local edit"
+    wrapper.write_bytes(standalone)
+    run(setup, "rollback", "--client-only")
+    assert not wrapper.exists()
     run(setup, "install", "--start-dir", wd)
+    assert wrapper.read_bytes() == standalone
+    with zipfile.ZipFile(wrapper) as z:
+        assert set(z.namelist()) == {"__main__.py", "ssh_audio.py"}
+        assert z.read("__main__.py") == (ROOT / "assets/voice/ssh_client.py").read_bytes()
+        assert z.read("ssh_audio.py") == (ROOT / "assets/voice/ssh_audio.py").read_bytes()
+    assert wrapper.stat().st_mode & 0o777 == 0o700
+    assert "No microphone opened" in run(wrapper, "--check")
+    assert "No microphone opened" in run(setup, "check", "--client-only")
+    run(setup, "rollback", "--client-only", success=False)
+    print("PASS normal install includes an independent f8-ssh and keeps full profile rollback separate")
     if sys.version_info >= (3, 11):
         import tomllib
         contents = tomllib.loads(codex_config.read_text())
@@ -358,6 +381,7 @@ def run_tests(h, display_env=None):
         print("PASS automatic saving active after cold start")
         run(setup, "rollback")
         assert (h / ".tmux.conf").read_text() == initial and not app.exists()
+        assert not wrapper.exists() and not (recorder.parent / "ssh_audio.py").exists()
         assert (h / ".bashrc").read_text() == "export QUBE_TEST_FLAG=on\n"
         assert codex_config.read_text() == original_codex
         print("PASS rollback restored original configuration")

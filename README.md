@@ -4,6 +4,8 @@ Open a new Qubes AppVM in XFCE Terminal with the `main` tmux workspace, Codex in
 
 **Using Codex on a Mac?** Follow [Install the F8 recorder on macOS](docs/macos.md). It adds the same recording and review controls to the Codex CLI in tmux. Your existing terminal, shell, clipboard and login stay in place.
 
+**Connecting over SSH?** The normal `./setup install` includes [F8 over SSH](docs/ssh-audio.md) on both ends. From the computer with the microphone, run `f8-ssh user@host` in your usual terminal. F8 and Space use that computer's default microphone and speakers. At the host’s own keyboard, F8 keeps using the local setup. Use ordinary `ssh` for sessions without audio.
+
 ## Quick start for Qubes
 
 Work as the regular user inside the target AppVM. Use the qube's own GitHub authentication to clone the private repository.
@@ -99,6 +101,7 @@ Review any conflicts. Use `--replace` only after reading the listed files. It ba
 
 ## Guides
 
+- [F8 over SSH on Linux and macOS](docs/ssh-audio.md)
 - [F8 microphone setup, tests and rollback on macOS](docs/macos.md)
 - [Instructions for an agent setting up the next VM](AGENTS.md)
 - [Installation, prerequisites, tests and rollback](docs/installation.md)

@@ -133,6 +133,12 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         voice = direct / "voice.py"
         assert helper.stat().st_mode & 0o777 == 0o700
         assert voice.read_bytes() == (ROOT / "assets/voice/voice.py").read_bytes()
+        endpoint = direct / "ssh_audio.py"
+        assert endpoint.read_bytes().splitlines()[1:] == (ROOT / "assets/voice/ssh_audio.py").read_bytes().splitlines()[1:]
+        assert endpoint.stat().st_mode & 0o777 == 0o700
+        assert (exe / "f8-ssh").stat().st_mode & 0o777 == 0o700
+        assert "No microphone opened" in run(exe / "f8-ssh", "--check")
+        assert "No microphone opened" in run(setup, "check", "--client-only")
         assert json.loads(run(helper, "self-test"))["ok"] is True
         live = mux("list-keys", "-T", "root", "F8")
         assert str(voice) + " --open #{pane_id} #{client_pid}" in live
@@ -181,6 +187,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         run(setup, "rollback")
         assert config.read_text() == original and config.stat().st_mode & 0o777 == 0o640
         assert not voice.exists() and not helper.exists() and not (direct / "tmux.conf").exists()
+        assert not endpoint.exists() and not (exe / "f8-ssh").exists()
         assert version.is_file() and shell.read_text() == "# unrelated local settings\n"
         assert not (home / ".bashrc").exists() and not (home / ".config/autostart").exists()
         assert not (exe / "qubes-workspace").exists()

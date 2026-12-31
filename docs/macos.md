@@ -4,6 +4,8 @@ Use **F8** in a Codex CLI pane in tmux to record a message, listen back and choo
 
 This is a terminal shortcut. It leaves the Codex desktop app, the built-in `/voice` command, macOS Dictation and other applications alone.
 
+The normal installation also includes [F8 over SSH](ssh-audio.md). Use `f8-ssh user@host` to connect to another updated machine and record on this Mac. Both modes share the same native audio helper. A Mac hosting tmux can also receive connections from a Linux or Mac client.
+
 ## Install
 
 Use your own Mac account and existing Codex sign-in. The Mac installer needs Apple’s developer tools with Swift, Homebrew Python 3.10 or later, tmux, FFmpeg with libopus and a native [Codex CLI](https://developers.openai.com/codex/cli/). Standard Homebrew locations are `/opt/homebrew/bin` on Apple silicon and `/usr/local/bin` on Intel. Run just the commands you need.
@@ -48,6 +50,8 @@ tmux list-keys -T root F8
 tmux list-panes -a -F '#{pane_id} #{pane_current_command} #{pane_width}x#{pane_height} mouse=#{mouse} tracking=#{mouse_any_flag} alternate=#{alternate_on} sync=#{synchronize-panes}'
 ./tests/mac_install.py
 ./tests/mac_audio.py
+./tests/ssh_protocol.py
+"$HOME/.local/bin/f8-ssh" --check
 ./tests/voice.py
 ```
 

@@ -28,20 +28,20 @@ ROOT = Path(__file__).resolve().parents[1]
 installed = Path.home() / ".local/opt/codex-dictation/direct"
 fence = "```"
 guide = (ROOT / "docs/codex-direct-voice-setup.md").read_text()
-for name in ("tmux.conf", "voice.py", "tests/check.py", "tests/meter_test.py",
+for name in ("tmux.conf", "voice.py", "ssh_audio.py", "tests/check.py", "tests/meter_test.py",
              "tests/trial.py", "tests/ui_test.py"):
     kind = "tmux" if name == "tmux.conf" else "python"
     marker = f"### {name}\n\n" + fence + kind + "\n"
     code = (ROOT / "assets/voice" / name).read_text()
     if guide.count(marker) != 1 or marker + code + fence + "\n" not in guide:
         raise SystemExit("Update the standalone voice guide to match " + name)
-print("All six standalone voice guide files match the packaged files.", flush=True)
+print("All seven standalone voice guide files match the packaged files.", flush=True)
 
 with tempfile.TemporaryDirectory(prefix="qubes-voice-") as temp:
     direct = Path(temp) / "direct"
     shutil.copytree(ROOT / "assets/voice", direct)
     (direct / "lib").symlink_to(installed / "lib", target_is_directory=True)
-    files = ["voice.py", "tmux.conf"]
+    files = ["voice.py", "tmux.conf", "ssh_audio.py"]
     if mac:
         files.append("macos_audio")
     for name in files:

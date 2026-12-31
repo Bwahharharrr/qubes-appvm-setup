@@ -146,8 +146,10 @@ def cutoff(sample, decision, error=None):
 
     submit, review = Mock(return_value=False), Mock(wraps=voice.review)
     show, screen = Mock(), Mock()
-    with patch.object(voice, "target", return_value=(None,)), patch.multiple(
+    with patch.object(voice.ssh_audio, "route", return_value=None), \
+            patch.object(voice, "target", return_value=(None,)), patch.multiple(
             voice, LIMIT=limit, CAPTURE=command, panel_state=None, Panel=Mock(),
+            guard_controls=Mock(),
             sys=types.SimpleNamespace(platform="darwin", argv=["voice", "--qubes-voice-panel", "%1"]),
             resource=Mock(), tty=Mock(), termios=Mock(), select=types.SimpleNamespace(select=ready),
             choose=Mock(return_value={}), show=show,

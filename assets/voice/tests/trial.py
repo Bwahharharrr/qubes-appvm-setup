@@ -112,9 +112,13 @@ def feed_long(paced):
 
 def verify_long(srv):
     assert len(srv.requests)==1, 'Expected one delivery and no transcription turn'
-    user=[x for x in srv.requests[0]['input'] if x.get('role')=='user'][-1]['content']
-    assert [x['type'] for x in user]==['input_text']+['input_audio']*3
-    assert user[0]['text']=='Voice message (31:00)'
+    verify_clips(srv.requests[0],"31:00",[900,900,60])
+    print('A sent one message with three complete clips (15, 15, 1 minute) and no transcript request.')
+
+def verify_clips(request,duration,expected):
+    user=[x for x in request['input'] if x.get('role')=='user'][-1]['content']
+    assert [x['type'] for x in user]==['input_text']+['input_audio']*len(expected)
+    assert user[0]['text']==f'Voice message ({duration})'
     durations=[]
     for item in user[1:]:
         prefix,data=item['audio_url'].split(',',1)
@@ -125,8 +129,7 @@ def verify_long(srv):
         delay=int.from_bytes(raw[header+10:header+12],'little')
         end=raw.rindex(b'OggS')+6
         durations.append((int.from_bytes(raw[end:end+8],'little')-delay)/48000)
-    assert durations==[900,900,60],durations
-    print('A sent one message with three complete clips (15, 15, 1 minute) and no transcript request.')
+    assert durations==expected,durations
 
 def verify(srv,watch,expected):
     methods=set()

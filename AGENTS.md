@@ -1,6 +1,6 @@
 # Installing this AppVM profile
 
-**On macOS**, follow [F8 for Codex on Mac](docs/macos.md) and its [verification checklist](docs/macos.md#verify-the-recorder). Install only the recorder with the regular user’s `./setup` commands. Preserve the existing terminal, Codex sign-in, shell, tmux sessions, clipboard and permission settings. Use isolated servers for synthetic tests. The user controls microphone access, replay of real speech and any live submission. Keep the six shared files in the standalone Qubes guide in sync. The native audio helper builds from the checkout. Skip the AppVM desktop, workspace saver and TemplateVM steps on a Mac.
+**On macOS**, follow [F8 for Codex on Mac](docs/macos.md) and its [verification checklist](docs/macos.md#verify-the-recorder). Install the recorder and its SSH helper with the regular user’s `./setup` commands. Preserve the existing terminal, Codex sign-in, shell, tmux sessions, clipboard and permission settings. Use isolated servers for synthetic tests. The user controls microphone access, replay of real speech and any live submission. Keep the seven shared files in the standalone Qubes guide in sync. The native audio helper builds from the checkout. Skip the AppVM desktop, workspace saver and TemplateVM steps on a Mac.
 
 ## Linux AppVM
 
@@ -20,3 +20,7 @@ For an existing checkout, follow [Maintenance](README.md#maintenance) to apply u
 For long voice tests use [the 31-minute check](docs/installation.md#optional-long-recording-check). Distinguish accelerated input from elapsed recording time and local acceptance from remote delivery. Keep live tests under the user's control.
 
 The normal installer manages the voice and clipboard files. The two standalone guides are for explanation, isolated reproduction and troubleshooting. Avoid adding a second F8 binding or duplicate autostart entries.
+
+## F8 over SSH
+
+The normal install includes the local recorder, the SSH endpoint and `f8-ssh`. Follow [F8 over SSH](docs/ssh-audio.md) on both machines. Preserve the originating client PID, TTY, session, pane and destination checks. Never fall back to host audio for an SSH client. Keep unconfirmed audio in memory on the connecting computer and require local F8 and review keys. Use `./tests/ssh_protocol.py` and, on Linux with OpenSSH server binaries, `./tests/ssh_tmux.py`. Keep SSH tests on disposable loopback servers. Leave actual device permissions and recording to the user.

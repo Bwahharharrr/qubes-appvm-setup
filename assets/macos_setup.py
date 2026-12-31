@@ -70,6 +70,7 @@ class Recorder:
     def __init__(self, setup):
         self.s = setup
         self.voice = setup.VOICE
+        self.endpoint = self.voice / "ssh_audio.py"
         self.audio = self.voice / "macos_audio"
         self.source = setup.ASSETS / "voice/macos_audio.swift"
         self.fragment = self.voice / "tmux.conf"
@@ -130,7 +131,7 @@ class Recorder:
             raise SystemExit("Could not verify tmux " + cmd[0] + ". Check the active server.")
         return result.stdout.strip()
 
-    def live(self):
+    def live(self, *, allow_previous=False):
         if not self.tmux:
             raise SystemExit("A trusted tmux is required to check the active binding.")
         server = self.mux("list-sessions", "-F", "#{pid}")
@@ -145,7 +146,11 @@ class Recorder:
             if result.stderr.strip() != "unknown key: F8":
                 raise SystemExit("Could not verify the active tmux F8 binding.")
         elif binding(result.stdout) != binding(self.expected):
-            raise SystemExit("Active tmux F8 conflict. Review the existing binding first.")
+            # Permit an upgrade only from the exact previously installed binding.
+            if (not allow_previous or not self.fragment.is_file()
+                    or self.s.signature(self.fragment) != self.s.last_installed(self.fragment)
+                    or binding(result.stdout) != binding(self.fragment.read_text())):
+                raise SystemExit("Active tmux F8 conflict. Review the existing binding first.")
         # Ask tmux for flags only. Never retrieve pane contents or commands.
         fmt = ("#{m:*--qubes-voice-panel*,#{pane_start_command}} "
                "#{==:#{pane_current_command},codex} #{mouse} #{alternate_on} "
@@ -174,7 +179,7 @@ class Recorder:
         """Do not replace user edits made while compiling or installing a wheel."""
         current = {}
         for path in (self.s.tmux_config(), self.s.BACKUPS / "latest",
-                     self.audio, self.fragment, self.voice / "voice.py"):
+                     self.audio, self.fragment, self.voice / "voice.py", self.endpoint, self.s.SSH_CLIENT):
             self.safe(path)
             current[path] = None
             if path.exists():
@@ -198,7 +203,12 @@ class Recorder:
         mode = self.main.stat().st_mode & 0o777 if self.main.exists() else 0o600
         voice = (self.s.ASSETS / "voice/voice.py").read_bytes()
         compile(voice, "voice.py", "exec")
+        endpoint = (self.s.ASSETS / "voice/ssh_audio.py").read_bytes().replace(
+            b"#!/usr/bin/python3 -I", b"#!" + self.s.PYTHON.encode() + b" -I", 1)
+        compile(endpoint, "ssh_audio.py", "exec")
         return {self.voice / "voice.py": (voice, 0o600), self.fragment: (self.expected.encode(), 0o600),
+                self.endpoint: (endpoint, 0o700),
+                self.s.SSH_CLIENT: (self.s.launcher(), 0o700),
                 self.main: (old, mode)}
 
     def changes(self, args):
@@ -207,7 +217,8 @@ class Recorder:
         info = {}
         if saved:
             self.safe(saved / "manifest.json")
-            info = json.loads((saved / "manifest.json").read_bytes())["macos"]
+            record = json.loads((saved / "manifest.json").read_bytes())
+            info = record.get("macos", record.get("ssh_client", {}))
         audio_key = self.s.digest(INFO + self.source.read_bytes())
         exact = (self.audio.is_file() and info.get("audio") == audio_key and
                  self.s.signature(self.audio) == self.s.last_installed(self.audio))
@@ -224,7 +235,7 @@ class Recorder:
         return changed, audio_key
 
     def restore_live(self, before, installed):
-        active = self.live()
+        active = self.live(allow_previous=True)
         if not active or not active["bound"]:
             return
         if not installed:
@@ -241,7 +252,7 @@ class Recorder:
         self.safe(saved / "manifest.json")
         record = json.loads((saved / "manifest.json").read_bytes())
         previous = record["macos"]["live"]
-        allowed = {self.main, self.fragment, self.audio, self.voice / "voice.py"}
+        allowed = {self.main, self.fragment, self.audio, self.voice / "voice.py", self.endpoint, s.SSH_CLIENT}
         for name, item in record["items"].items():
             path = s.HOME / name
             self.safe(path)
@@ -255,14 +266,14 @@ class Recorder:
         if record["previous"] and self.s.signature(self.fragment) != self.s.last_installed(self.fragment):
             raise SystemExit("Review later edits to the installed F8 fragment before rollback.")
         s.undo(saved)
-        self.restore_live(previous, bool(record["previous"]))
+        self.restore_live(previous, bool(s.last_installed(self.fragment)))
         print("macOS F8 files restored. No session restarted. The private dependency remains.")
 
     def install(self, args):
         self.doctor()
         original = self.snapshot()
         changes, audio_key = self.changes(args)
-        before = self.live()
+        before = self.live(allow_previous=args.action == "install")
         lib = self.voice / "lib"
         if args.action == "check":
             if changes or not lib.exists():
@@ -291,7 +302,7 @@ class Recorder:
             with tempfile.TemporaryDirectory(dir=self.voice) as temp:
                 changes[self.audio] = (build_audio(self.source, Path(temp)), 0o700)
         self.s.dependency()
-        if self.live() != before or self.snapshot() != original:
+        if self.live(allow_previous=True) != before or self.snapshot() != original:
             raise SystemExit("A file or active tmux setting changed during preparation. Review and retry.")
         folder = self.s.backup(changes, macos=dict(audio=audio_key, live=before)) if changes else None
         try:

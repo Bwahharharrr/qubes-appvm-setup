@@ -2,6 +2,8 @@
 
 **On macOS** use the [Mac instructions](macos.md) for installation, live activation, verification and rollback. The following system packages and workspace steps apply to a Qubes AppVM.
 
+For [F8 over SSH](ssh-audio.md), run the same normal installer on both machines. It installs the recorder endpoint and `~/.local/bin/f8-ssh`. The `--mic` setting applies to direct local use. SSH recordings use the connecting computer’s default input and output.
+
 ## Target
 
 The reference environment is a persistent Fedora 41 Qubes AppVM on X11 with XFCE Terminal, Bash, tmux 3.5a, Python 3.13, PulseAudio-compatible Qubes devices and Codex CLI 0.180.0. Other versions need their own checks. Use the real XFCE desktop session. The tools expect Linux `/proc` and the standard Qubes home layout. Neither a dom0 service nor a global clipboard synchroniser is installed.
@@ -188,6 +190,8 @@ Run these from the checkout after installation. The tests leave the user's live 
 ./tests/zoom.py
 ./tests/clipboard.py
 ./tests/voice.py
+./tests/ssh_protocol.py
+./tests/ssh_tmux.py             # requires local OpenSSH server binaries
 ```
 
 | Test | Evidence of a pass |
@@ -196,9 +200,9 @@ Run these from the checkout after installation. The tests leave the user's live 
 | Desktop | Runs the installed launcher command and a second XFCE terminal on an isolated X server. Both join the same session. With Xephyr a small test window may appear. |
 | Zoom | On a private X display, zoom in, out and reset. Resize the window and attach another client. Restart XFCE and tmux and verify the saved level. |
 | Clipboard | A synthetic selection reaches both X selections on a separate test display. Ordinary and named buffers leave them unchanged. |
-| Voice | Compares the six embedded guide files against the checkout. Checks the installed scripts, device name, capabilities, meter, playback, cancellation and a synthetic recording at a disposable loopback endpoint. The test verifies isolated transcription, the preview and a single text submission in that order. It checks that A has no effect during recording. At review A and D each send one audio message. Only D requests a transcript. Run it with a signed-in compatible Codex session open. It reads local model and thread metadata. No microphone capture or real chat submission occurs. |
+| Voice | Compares the seven embedded guide files against the checkout. Checks the installed scripts, device name, capabilities, meter, playback, cancellation and a synthetic recording at a disposable loopback endpoint. The test verifies isolated transcription, the preview and a single text submission in that order. It checks that A has no effect during recording. At review A and D each send one audio message. Only D requests a transcript. Run it with a signed-in compatible Codex session open. It reads local model and thread metadata. No microphone capture or real chat submission occurs. |
 
-The workspace test normally installs a fresh wheel in a disposable home. To reuse a verified local installation, set `QVM_TEST_LIB="$HOME/.local/opt/codex-dictation/direct/lib"` for the test process.
+The workspace test normally installs a fresh wheel in a disposable home. To reuse a verified local installation, set `QVM_TEST_LIB="$HOME/.local/opt/codex-dictation/direct/lib"` for the test process. The [SSH checks](ssh-audio.md#synthetic-verification) use isolated terminals and synthetic audio. Use `./tests/ssh_tmux.py --accelerated` for the one-hour SSH transfer test.
 
 **User acceptance.** Select harmless text in Codex and paste it into a local editor. Scroll the transcript and a long shell output. Open a second terminal and confirm it sees the same window. Press Fn+F8, record a pause and scroll up and down over the chat without clicking. Stop, scroll again, replay, then discard. Check the layout and keyboard focus return to Codex. At review, Enter uses a temporary transcription turn and delivers the displayed text to the selected chat. A sends the recording with a duration label. D also asks the model to show a transcript before working. To check persistence after a real restart, save work, run `~/.local/bin/qubes-workspace save`, then shut down normally. The next graphical start should reopen the workspace.
 

@@ -7,12 +7,12 @@ import concurrent.futures
 import fcntl
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import re
 import resource
 import select
+import shlex
 import stat
 import subprocess
 import sys
@@ -24,6 +24,9 @@ import uuid
 import wave
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import ssh_audio
+sys.path.pop(0)
 sys.path.insert(0, str(HERE / "lib"))
 from websockets.sync.client import unix_connect
 
@@ -49,11 +52,13 @@ if sys.platform=="darwin":
     CAPTURE = [str(HERE/"macos_audio"), "record"]
     PLAY = [str(HERE/"macos_audio"), "play"]
 RATE = 16000
-BPS = RATE*2
-LIMIT = 3600*BPS
+BPS = ssh_audio.BPS
+LIMIT = ssh_audio.LIMIT
 F8 = b"\x1b[19~"
+PASTE = b"\x1b[200~"
+END_PASTE = b"\x1b[201~"
 METER_INTERVAL = .08
-METER_FLOOR = -54.0
+METER_FLOOR = ssh_audio.FLOOR
 RESET = "\033[0m"
 EVENTS = Path.home()/".local/state/codex-dictation/events.jsonl"
 EVENT_LIMIT = 128*1024
@@ -100,18 +105,66 @@ def mux(*args):
     return subprocess.check_output([TMUX,*args],text=True,timeout=3,stderr=subprocess.DEVNULL).strip()
 
 
+def attached(client):
+    fmt="#{client_pid} #{session_id} #{window_id} #{client_tty} #{client_created}"
+    matches=[line.split() for line in mux("list-clients","-F",fmt).splitlines()
+             if line.startswith(client+" ")]
+    if len(matches)!=1 or len(matches[0])!=5:
+        raise PanelClosed("client_detached")
+    return matches[0][1:]
+
+
+CONTROL_KEYS=("Enter","C-j","Space","Escape","C-c","a","A","d","D","r","R","n","N","p","P")
+CONTROL_GUARD="#{||:#{==:#{@voice_client},},#{==:#{@voice_client},#{client_pid}}}"
+
+
+def guard_controls(enable,own):
+    """Other terminals can see the split. Only the originating one may use its controls.
+
+    Bind only otherwise unbound recorder keys during review/capture. Never pass
+    key data to a shell. Keep explicit bindings and remove only our own guards.
+    """
+    with Path(__file__).open("rb") as guard:
+        fcntl.flock(guard,fcntl.LOCK_EX)
+        if not enable:
+            rows=mux("list-panes","-a","-F","#{pane_id} #{@voice_client}")
+            if any(len(row.split())==2 and row.split()[0]!=own for row in rows.splitlines()):
+                return
+        controls={}
+        for row in mux("list-keys","-T","root").splitlines():
+            match=re.match(r"bind-key\s+(?:-r\s+)?-T\s+root\s+(\S+)\s+(.+)",row)
+            if match and match[1] in CONTROL_KEYS:
+                controls[match[1]]=match[2]
+        args=[]
+        for name in CONTROL_KEYS:
+            if enable and name not in controls:
+                args+=["bind-key","-T","root",name,"if-shell","-F",CONTROL_GUARD,"send-keys",";"]
+            elif not enable and controls.get(name)==f'if-shell -F "{CONTROL_GUARD}" send-keys':
+                args+=["unbind-key","-T","root",name,";"]
+        if args:
+            mux(*args[:-1])
+
+
 def open_panel(pane,client):
     """Keep mouse events native to Codex. A tmux popup would freeze that pane."""
     if not re.fullmatch(r"%\d+",pane) or not client.isdecimal():
         return
     with Path(__file__).open("rb") as guard:
         fcntl.flock(guard,fcntl.LOCK_EX)
-        rows=mux("list-panes","-t",pane,"-F","#{pane_id} #{m:*--qubes-voice-panel*,#{pane_start_command}}")
+        session,window,device,created=attached(client)
+        if mux("display-message","-p","-t",pane,"#{session_id} #{window_id}")!=f"{session} {window}":
+            return
+        fmt=("#{pane_id} #{m:*--qubes-voice-panel*,#{pane_start_command}} "
+             "#{@voice_client} #{@voice_origin}")
+        rows=mux("list-panes","-t",pane,"-F",fmt)
         for row in rows.splitlines():
-            pid,recorder=row.split()
+            pid,recorder,*owner=row.split()
             if recorder=="1":
                 # A click in the transcript may have changed keyboard focus.
-                mux("select-pane","-t",pid)
+                if owner==[client,pane]:
+                    mux("select-pane","-t",pid)
+                else:
+                    mux("display-message","-c",device,"A voice recorder is already open in this window.")
                 return
         fmt="#{pane_width} #{pane_height} #{window_zoomed_flag} #{synchronize-panes} #{pane_current_command}"
         width,height,zoom,sync,command=mux("display-message","-p","-t",pane,fmt).split()
@@ -125,20 +178,43 @@ def open_panel(pane,client):
         options=["-f"] if zoom=="1" else []
         mux("split-window","-v",*options,"-t",pane,"-l","7" if int(height)>=17 else "6",
             "-c",str(Path.home()),sys.executable,"-I","-B",str(Path(sys.argv[0]).resolve()),
-            "--qubes-voice-panel",pane,client,zoom)
+            "--qubes-voice-panel",pane,client,zoom,created)
+
+
+def restore_zoom(pane,own):
+    """Wait for the disappearing split itself. Process exit can precede layout changes."""
+    if not all(re.fullmatch(r"%\d+",p) for p in (pane,own)):
+        return
+    deadline=time.monotonic()+5
+    fmt="#{pane_id} #{m:*--qubes-voice-panel*,#{pane_start_command}}"
+    while time.monotonic()<deadline:
+        panes=dict(row.split() for row in mux("list-panes","-t",pane,"-F",fmt).splitlines())
+        if pane not in panes:
+            return
+        if own not in panes:
+            if "1" not in panes.values():
+                ready="#{&&:#{pane_active},#{&&:#{==:#{window_zoomed_flag},0},#{==:#{pane_current_command},codex}}}"
+                mux("if-shell","-F","-t",pane,ready,"resize-pane -Z -t "+pane)
+            return
+        time.sleep(.05)
 
 
 class Panel:
     """Discard unconfirmed input if its client detaches or hides the recorder."""
-    def __init__(self,pane,client,zoom):
+    def __init__(self,pane,client,zoom,created):
         self.pane=pane
         self.client=client
+        self.created=created
+        self.tty=None
+        self.link=None
         self.zoom=zoom=="1"
         self.own=os.environ["TMUX_PANE"]
         self.session,self.window=mux("display-message","-p","-t",self.own,
                                      "#{session_id} #{window_id}").split()
         self.next_check=0
-        mux("set-option","-p","-t",self.own,"remain-on-exit","off")
+        mux("set-option","-p","-t",self.own,"remain-on-exit","off",";",
+            "set-option","-p","-t",self.own,"@voice_client",client,";",
+            "set-option","-p","-t",self.own,"@voice_origin",pane)
         self.check()
 
     def check(self,force=False,*,direct=False):
@@ -146,23 +222,22 @@ class Panel:
             return
         self.next_check=time.monotonic()+.75
         try:
-            clients=mux("list-clients","-F","#{client_pid} #{session_id} #{window_id}")
-            current=next((row.split() for row in clients.splitlines()
-                          if row.startswith(self.client+" ")),None)
-            if current is None:
+            session,window,device,created=attached(self.client)
+            if created!=self.created or self.tty not in (None,device):
                 raise PanelClosed("client_detached")
-            if len(current)!=3 or current[1]!=self.session:
+            self.tty=device
+            if session!=self.session:
                 raise PanelClosed("session_changed")
             # A/D already confirmed the destination. Encoding can outlast a
             # tab switch. Keep checking the original pane, never the new tab.
-            background=current[2]!=self.window
+            background=window!=self.window
             if background and not direct:
                 raise PanelClosed("window_hidden")
             source=mux("display-message","-p","-t",self.pane,
-                       "#{session_id} #{window_id} #{pane_current_command} #{window_zoomed_flag}")
-            if source==f"{self.session} {self.window} codex 1":
+                       "#{session_id} #{window_id} #{pane_current_command} #{window_zoomed_flag} #{synchronize-panes}")
+            if source==f"{self.session} {self.window} codex 1 0":
                 raise PanelClosed("window_zoomed")
-            if source!=f"{self.session} {self.window} codex 0":
+            if source!=f"{self.session} {self.window} codex 0 0":
                 raise PanelClosed("pane_changed")
             return background
         except subprocess.TimeoutExpired:
@@ -171,19 +246,16 @@ class Panel:
             raise PanelClosed("tmux_error") from None
 
     def restore(self):
+        with contextlib.suppress(subprocess.SubprocessError,OSError):
+            mux("set-option","-pu","-t",self.own,"@voice_client")
+            guard_controls(False,self.own)
         with contextlib.suppress(subprocess.SubprocessError):
             if mux("display-message","-p","-t",self.own,"#{pane_active}")=="1":
                 mux("select-pane","-t",self.pane)
                 if self.zoom:
-                    # tmux clears zoom when the panel exits. On a busy VM
-                    # Python teardown can outlast a fixed delay. Signal 0
-                    # only checks process existence. Give up after 5 seconds
-                    # and allow tmux to drain the final terminal output.
-                    wait=(f"i=0; while kill -0 {os.getpid()} 2>/dev/null; do "
-                          "i=$((i+1)); [ $i -lt 100 ] || exit 1; sleep 0.05; done; sleep 0.2")
-                    mux("if-shell","-b","-t",self.pane,wait,
-                        "if-shell -F -t "+self.pane+" '#{&&:#{pane_active},#{==:#{window_zoomed_flag},0}}' "
-                        "'resize-pane -Z -t "+self.pane+"'")
+                    command=shlex.join([sys.executable,"-I","-B",str(HERE/"voice.py"),
+                                        "--restore-zoom",self.pane,self.own])
+                    mux("run-shell","-b","-t",self.pane,command)
 
 
 panel_state=None
@@ -421,14 +493,7 @@ def panel(title,state,detail,actions,bar="",note="",shortcuts=""):
     paint(rows)
 
 
-def signal_db(pcm):
-    """RMS in dBFS over the most recent 100 ms of mono 16-bit PCM."""
-    end=len(pcm)&~1
-    if not end:
-        return METER_FLOOR
-    samples=memoryview(pcm)[max(0,end-BPS//10):end].cast("h")
-    power=sum(v*v for v in samples)/len(samples)
-    return max(METER_FLOOR,10*math.log10(power/(32768**2))) if power else METER_FLOOR
+signal_db=ssh_audio.level
 
 
 def meter_count(db,cells):
@@ -448,15 +513,16 @@ def meter(db,width):
             +RESET+f"  {value:>8}")
 
 
-def recording_screen(chat,elapsed,db,no_signal):
+def recording_screen(chat,elapsed,db,no_signal,*,remote=False):
     width,_=size()
-    note="Scroll over the chat above. Pauses are fine."
+    note="SSH client microphone. Pauses are fine." if remote else "Scroll over the chat above. Pauses are fine."
     if no_signal:
-        note=("No signal. Check the Mac input level." if sys.platform=="darwin"
+        note=("No signal. Check the client microphone." if remote else
+              "No signal. Check the Mac input level." if sys.platform=="darwin"
               else "No signal. Check the Qubes microphone.")
     if width<len(note):
-        note="No mic signal" if no_signal else "Pauses are fine."
-    panel("Recording",stamp(elapsed)+"   Mic on","To  "+label(chat),
+        note="No mic signal" if no_signal else "SSH client microphone" if remote else "Pauses are fine."
+    panel("Recording",stamp(elapsed)+("   SSH mic" if remote else "   Mic on"),"To  "+label(chat),
           [("Enter / F8" if width>=32 else "Enter","Stop and review",117),
            ("Esc","Cancel and discard",217)],meter(db,width),note)
 
@@ -493,6 +559,9 @@ def key():
     if panel_state:
         while not select.select([0],[],[],.5)[0]:
             panel_state.check()
+            if panel_state.link is not None and select.select([panel_state.link.sock],[],[],0)[0]:
+                # No protocol response is pending while choosing a chat or reviewing.
+                raise PanelClosed("ssh_audio_closed")
         panel_state.check()
     k=os.read(0,1)
     if not k or k==b"\x03":
@@ -501,7 +570,7 @@ def key():
         return "enter"
     if k!=b"\x1b":
         return k.decode("ascii",errors="ignore").lower()
-    while len(k)<len(F8) and select.select([0],[],[],.08)[0]:
+    while len(k)<len(PASTE) and select.select([0],[],[],.08)[0]:
         nxt=os.read(0,1)
         if not nxt:
             return "cancel"
@@ -513,10 +582,23 @@ def key():
                 if not select.select([0],[],[],.08)[0] or os.read(0,1) in (b"M",b"m",b""):
                     break
             return ""
-        if not F8.startswith(k):
+        if k==F8:
+            return "f8"
+        if k==PASTE:
+            # A pasted letter or newline must never be a confirmation.
+            tail=b""
+            while select.select([0],[],[],.5)[0]:
+                if panel_state:
+                    panel_state.check()
+                block=os.read(0,4096)
+                if not block:
+                    break
+                if END_PASTE in tail+block:
+                    return ""
+                tail=(tail+block)[-len(END_PASTE):]
+            return "cancel"
+        if not F8.startswith(k) and not PASTE.startswith(k):
             return ""
-    if k==F8:
-        return "f8"
     return "cancel" if k==b"\x1b" else ""
 
 
@@ -697,7 +779,69 @@ def record(chat):
         stop(proc)
 
 
+def remote_record(chat,link):
+    """Monitor client levels only. The original PCM stays on the connecting computer."""
+    show("Waiting for SSH microphone","Allow access on your computer if prompted.",
+         "Speak when Recording starts","Esc   Cancel")
+    state,db,quiet=link.command(b"r",b"WCR")
+    while state!=b"R":
+        panel_state.check()
+        if state==b"C":
+            recording_screen(chat,len(link)/BPS,db,quiet,remote=True)
+        if select.select([0],[],[],METER_INTERVAL)[0]:
+            k=key()
+            if k=="cancel":
+                return None
+            if k in ("enter","f8"):
+                if state==b"W":
+                    raise Problem("Client microphone not ready. Nothing sent.")
+                link.command(b"s",b"R")
+                break
+        state,db,quiet=link.command(b".",b"WCR")
+    return link
+
+
+def remote_play(link):
+    state,_,_=link.command(b"p",b"PRB")
+    start=time.monotonic()
+    while state==b"P":
+        panel_state.check()
+        playback_screen(time.monotonic()-start,len(link)/BPS)
+        if select.select([0],[],[],.15)[0]:
+            k=key()
+            if k=="cancel":
+                return False
+            if k in (" ","r"):
+                link.command(b"b",b"R")
+                return True
+        state,_,_=link.command(b".",b"PRB")
+    if state==b"B":
+        show("Client replay unavailable","Recording retained for review. Nothing sent.")
+        time.sleep(1)
+    return True
+
+
+def receive_confirmed(link,pane,identity,chat,mode):
+    # Recheck the destination before asking for any samples, then let the
+    # existing transcription/delivery path check again after the transfer.
+    with Client() as c:
+        checked_chat(c,pane,identity,chat)
+    direct=mode in ("a","d")
+    panel_state.check(force=True,direct=direct)
+    next_draw=0
+    def progress(count):
+        nonlocal next_draw
+        panel_state.check(direct=direct)
+        if time.monotonic()>=next_draw:
+            show("Receiving confirmed SSH audio",label(chat),f"{100*count//len(link)}% received",
+                 "Microphone off. No need to press Enter again.")
+            next_draw=time.monotonic()+.2
+    return link.receive(mode,progress)
+
+
 def play(data):
+    if isinstance(data,ssh_audio.Link):
+        return remote_play(data)
     proc=subprocess.Popen(PLAY,stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL,bufsize=0)
     try:
@@ -977,39 +1121,59 @@ def submit(pane,identity,chat,data,mode="enter"):
 def main():
     global panel_state
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+    if sys.argv[1:2]==["--restore-zoom"]:
+        with contextlib.suppress(subprocess.SubprocessError,OSError,ValueError):
+            restore_zoom(*sys.argv[2:])
+        return
     if sys.argv[1:2]==["--open"]:
         try:
             open_panel(*sys.argv[2:])
+        except PanelClosed:
+            return
         except (subprocess.SubprocessError, OSError, ValueError):
             with contextlib.suppress(subprocess.SubprocessError,OSError):
                 mux("display-message","Unable to open the recorder. Check the Codex pane size and focus.")
         return
     before=termios.tcgetattr(0)
+    link=None
     try:
         tty.setcbreak(0)
-        print("\033[?1049h\033[?1000h\033[?1006h\033[?25l\033[2J",end="",flush=True)
+        print("\033[?1049h\033[?1000h\033[?1006h\033[?2004h\033[?25l\033[2J",end="",flush=True)
         if sys.argv[1:2]!=["--qubes-voice-panel"]:
             raise Problem("Reload the updated F8 binding before recording.")
         pane=sys.argv[2]
         panel_state=Panel(*sys.argv[2:])
+        guard_controls(True,panel_state.own)
         event("opened")
         identity=target(pane)
         show("Opening the voice recorder","Checking the destination. Microphone off.")
-        chat=choose(identity[-1],pane)
-        if chat is None:
-            event("picker_cancelled")
-            return
-        data=record(chat)
-        if not data:
-            event("recording_cancelled")
-            return
-        event("review",seconds=len(data)//BPS)
-        mode=review(chat,data)
-        if not mode:
-            event("review_cancelled")
-            return
-        event("confirmed",mode=mode,chat=chat)
-        panel_state.check(force=True,direct=mode in ("a","d"))
+        path=ssh_audio.route(panel_state.client,panel_state.tty)
+        try:
+            if path is not None:
+                link=ssh_audio.Link(path)
+                panel_state.link=link
+            chat=choose(identity[-1],pane)
+            if chat is None:
+                event("picker_cancelled")
+                return
+            panel_state.check(force=True)
+            data=record(chat) if link is None else remote_record(chat,link)
+            if not data:
+                event("recording_cancelled")
+                return
+            event("review",seconds=len(data)//BPS)
+            mode=review(chat,data)
+            if not mode:
+                event("review_cancelled")
+                return
+            event("confirmed",mode=mode,chat=chat)
+            panel_state.check(force=True,direct=mode in ("a","d"))
+            if link is not None:
+                data=receive_confirmed(link,pane,identity,chat,mode)
+        finally:
+            if link is not None:
+                panel_state.link=None
+                link.close()
         if not submit(pane,identity,chat,data,mode):
             event("preview_cancelled")
             return
@@ -1023,14 +1187,27 @@ def main():
         event("interrupted",reason="keyboard_interrupt")
         return
     except Exception as exc:
-        event("blocked" if isinstance(exc,Problem) else "error")
-        msg=str(exc) if isinstance(exc,Problem) else "Check the Codex connection ("+type(exc).__name__+")."
-        show("Voice message",msg,"No automatic retry.","Esc   Close",33)
-        if select.select([0],[],[],8)[0]:
-            key()
+        known=isinstance(exc,(Problem,ssh_audio.Unavailable))
+        event("blocked" if known else "error")
+        msg=str(exc) if known else "Check the Codex connection ("+type(exc).__name__+")."
+        if isinstance(exc,ssh_audio.Unavailable):
+            show("SSH voice unavailable",*textwrap.wrap(msg,width=size()[0])[:2],"Esc   Close",color=33)
+        else:
+            show("Voice message",msg,"No automatic retry.","Esc   Close",33)
+        deadline=time.monotonic()+(2 if link is not None and isinstance(exc,ssh_audio.Unavailable) else 8)
+        while time.monotonic()<deadline:
+            try:
+                if panel_state:
+                    panel_state.check()
+                if select.select([0],[],[],.2)[0]:
+                    key()
+                    break
+            except PanelClosed:
+                break
     finally:
-        print("\033[0m\033[?25h\033[?1006l\033[?1000l\033[?1049l",end="",flush=True)
-        termios.tcsetattr(0,termios.TCSAFLUSH,before)
+        with contextlib.suppress(OSError,termios.error):
+            print("\033[0m\033[?25h\033[?2004l\033[?1006l\033[?1000l\033[?1049l",end="",flush=True)
+            termios.tcsetattr(0,termios.TCSAFLUSH,before)
         if panel_state:
             panel_state.restore()
 
