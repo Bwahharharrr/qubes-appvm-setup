@@ -50,7 +50,7 @@ Until confirmation the recorder holds microphone data in memory. It uploads noth
 
 **Long recordings.** The local limit is 60 minutes of audio. Reaching it opens review without sending. Recordings up to 90 seconds use WAV. Longer recordings use Opus in ordered clips of up to 15 minutes. A 31-minute recording produces clips of 15, 15 and 1 minute. Enter transcribes them individually and joins the text before preview and delivery. A and D prepare all clips first and send them together in one message. Encoding can take time. Watch the clip counter and elapsed time. Avoid pressing a second send key. The receiving service may have its own limits. A local test cannot verify acceptance by the live service.
 
-Switching tmux windows or detaching the originating terminal discards unconfirmed input. After you confirm **A** or **D**, you can switch tmux windows in the same session while the audio is being prepared. The recorder checks the original pane and chat again before sending once. Keep the original client attached. For **Enter**, stay on the recording window through the transcript preview and delivery. A zoomed split may temporarily expose other panes in the same window. Closing the recorder restores the original zoom when the source pane remains selected.
+The microphone keeps recording when you switch tabs in the same tmux session. Return to the original tab to stop, review, send or discard. Detaching the recorder client discards unconfirmed audio. After you confirm **A** or **D**, you can switch tmux windows in the same session while the audio is being prepared. The recorder checks the original pane and chat again before sending once. Keep the original client attached. For **Enter**, stay on the recording window through the transcript preview and delivery. A zoomed split may temporarily expose other panes in the same window. Closing the recorder restores the original zoom when the source pane remains selected.
 
 ## Verified on the source AppVM
 
@@ -420,6 +420,7 @@ class Panel:
         self.created=created
         self.tty=None
         self.link=None
+        self.keeping_clip=False
         self.zoom=zoom=="1"
         self.own=os.environ["TMUX_PANE"]
         self.session,self.window=mux("display-message","-p","-t",self.own,
@@ -441,10 +442,10 @@ class Panel:
             self.tty=device
             if session!=self.session:
                 raise PanelClosed("session_changed")
-            # A/D already confirmed the destination. Encoding can outlast a
-            # tab switch. Keep checking the original pane, never the new tab.
+            # Capture and review stay pinned to the original window. Only
+            # confirmed direct sends can continue delivery in the background.
             background=window!=self.window
-            if background and not direct:
+            if background and not (direct or self.keeping_clip):
                 raise PanelClosed("window_hidden")
             source=mux("display-message","-p","-t",self.pane,
                        "#{session_id} #{window_id} #{pane_current_command} #{window_zoomed_flag} #{synchronize-panes}")
@@ -775,7 +776,10 @@ def key():
             if panel_state.link is not None and select.select([panel_state.link.sock],[],[],0)[0]:
                 # No protocol response is pending while choosing a chat or reviewing.
                 raise PanelClosed("ssh_audio_closed")
-        panel_state.check()
+        if panel_state.check(force=True):
+            # Ignore even explicitly targeted input while the recorder is hidden.
+            termios.tcflush(0,termios.TCIFLUSH)
+            return ""
     k=os.read(0,1)
     if not k or k==b"\x03":
         return "cancel"
@@ -1370,12 +1374,14 @@ def main():
                 event("picker_cancelled")
                 return
             panel_state.check(force=True)
+            panel_state.keeping_clip=True
             data=record(chat) if link is None else remote_record(chat,link)
             if not data:
                 event("recording_cancelled")
                 return
             event("review",seconds=len(data)//BPS)
             mode=review(chat,data)
+            panel_state.keeping_clip=False
             if not mode:
                 event("review_cancelled")
                 return
@@ -1890,8 +1896,7 @@ with patch.object(voice,'Client') as client,patch.object(voice,'pane_title') as 
         raise SystemExit('A stale ID selected the only remaining chat')
 print('Duplicate names auto-routed by ID. Missing, switched and colliding IDs blocked delivery.')
 
-# Only confirmed direct audio can continue in another window of the same
-# client and session. In particular Enter still requires a visible preview.
+# Capture and review may continue while hidden. Enter still requires a visible preview.
 with patch.object(voice,'mux') as mux,patch.dict(os.environ,TMUX_PANE='%23'):
     attached='12 $1 @3 /dev/pts/7 100'
     elsewhere='12 $1 @4 /dev/pts/7 100'
@@ -1900,6 +1905,15 @@ with patch.object(voice,'mux') as mux,patch.dict(os.environ,TMUX_PANE='%23'):
     panel=voice.Panel('%22','12','0','100')
     mux.side_effect=[elsewhere,original]
     require(panel.check(force=True,direct=True),'Expected a confirmed background send')
+    panel.keeping_clip=True
+    mux.side_effect=[elsewhere,original]
+    require(panel.check(force=True),'Expected hidden capture or review')
+    with patch.object(voice,'panel_state',panel),patch.object(voice.select,'select',return_value=([0],[],[])), \
+            patch.object(voice.termios,'tcflush') as flush:
+        mux.side_effect=[elsewhere,original]
+        require(voice.key()=='','Hidden recorder accepted a key')
+        flush.assert_called_once()
+    panel.keeping_clip=False
     for direct,replies,reason in (
             (False,[elsewhere],'window_hidden'),
             (True,['123 $1 @3'],'client_detached'),

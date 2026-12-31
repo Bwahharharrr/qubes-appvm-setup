@@ -207,6 +207,7 @@ class Panel:
         self.created=created
         self.tty=None
         self.link=None
+        self.keeping_clip=False
         self.zoom=zoom=="1"
         self.own=os.environ["TMUX_PANE"]
         self.session,self.window=mux("display-message","-p","-t",self.own,
@@ -228,10 +229,10 @@ class Panel:
             self.tty=device
             if session!=self.session:
                 raise PanelClosed("session_changed")
-            # A/D already confirmed the destination. Encoding can outlast a
-            # tab switch. Keep checking the original pane, never the new tab.
+            # Capture and review stay pinned to the original window. Only
+            # confirmed direct sends can continue delivery in the background.
             background=window!=self.window
-            if background and not direct:
+            if background and not (direct or self.keeping_clip):
                 raise PanelClosed("window_hidden")
             source=mux("display-message","-p","-t",self.pane,
                        "#{session_id} #{window_id} #{pane_current_command} #{window_zoomed_flag} #{synchronize-panes}")
@@ -562,7 +563,10 @@ def key():
             if panel_state.link is not None and select.select([panel_state.link.sock],[],[],0)[0]:
                 # No protocol response is pending while choosing a chat or reviewing.
                 raise PanelClosed("ssh_audio_closed")
-        panel_state.check()
+        if panel_state.check(force=True):
+            # Ignore even explicitly targeted input while the recorder is hidden.
+            termios.tcflush(0,termios.TCIFLUSH)
+            return ""
     k=os.read(0,1)
     if not k or k==b"\x03":
         return "cancel"
@@ -1157,12 +1161,14 @@ def main():
                 event("picker_cancelled")
                 return
             panel_state.check(force=True)
+            panel_state.keeping_clip=True
             data=record(chat) if link is None else remote_record(chat,link)
             if not data:
                 event("recording_cancelled")
                 return
             event("review",seconds=len(data)//BPS)
             mode=review(chat,data)
+            panel_state.keeping_clip=False
             if not mode:
                 event("review_cancelled")
                 return

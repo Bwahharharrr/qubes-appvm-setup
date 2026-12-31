@@ -121,7 +121,7 @@ def stop(proc):
             stream.close()
 
 
-def visible():
+def visible(*, allow_hidden=False):
     """A local tmux may keep SSH alive after its own window is hidden or detached."""
     if not os.environ.get("TMUX"):
         return True
@@ -150,7 +150,7 @@ def visible():
             current == pane
             and device == os.ttyname(0)
             and int(attached) > 0
-            and active == "1"
+            and (allow_hidden or active == "1")
             and (zoomed == "0" or focused == "1")
         )
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -198,7 +198,7 @@ def audio(conn, keys, commands, closed, *, limit=LIMIT, visibility=None):
             if now - last_request > (300 if state == b"I" else STALE if state != b"R" else 3600):
                 return
             if visibility and state and now >= next_check:
-                if not visibility():
+                if not visibility(allow_hidden=state != b"I"):
                     return
                 next_check = now + 0.75
             readers = [conn]
@@ -261,6 +261,10 @@ def audio(conn, keys, commands, closed, *, limit=LIMIT, visibility=None):
             if not op:
                 return
             last_request = time.monotonic()
+            # Keep an existing clip while away, but require the SSH tab
+            # to be visible for each new user action, including transfer.
+            if visibility and (op in (b"s", b"p") or op in SEND.values()) and not visibility():
+                return
             if op == HELLO and not state and keys.take(HELLO):
                 state = b"I"  # The chat picker can run without opening the microphone.
             elif op == b"r" and state == b"I":

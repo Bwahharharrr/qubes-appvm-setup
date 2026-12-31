@@ -73,7 +73,7 @@ Expect one root F8 binding calling `voice.py --open`. In an attached, idle Codex
 3. Press **F8** or **Enter** once, then release it. Recording stops and the review appears. Scroll the chat again. Press **Space** to listen locally. **Space** again returns to review.
 4. Press **Esc** to discard the test recording. Verify that the recorder closes, the original pane regains focus and no message was sent.
 
-If you click into the chat, press F8 there to refocus the same recorder. The panel uses six rows in a 12–16 row pane and seven in a taller one. Disconnecting the client or hiding the recording window discards unconfirmed audio.
+If you click into the chat, press F8 there to refocus the same recorder. The panel uses six rows in a 12–16 row pane and seven in a taller one. The microphone keeps recording when you switch tabs in the same tmux session. Return to the original tab to stop, review, send or discard. Detaching the recorder client discards unconfirmed audio.
 
 ### Sending a message
 

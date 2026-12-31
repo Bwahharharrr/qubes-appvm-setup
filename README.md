@@ -56,7 +56,7 @@ Use Enter when you want the transcript saved as your message. The recorder uses 
 
 A and D skip the separate transcription step. Both send one message to the selected chat. Only D asks the model to show a transcript in its reply. For long notes the panel shows encoding progress as it prepares ordered audio clips of up to 15 minutes each. The one-hour recording limit is local. Delivery also depends on what the selected model and service accept. Typed messages and the built-in /voice mode are unaffected.
 
-The controls use a temporary pane **below the chat** in the same terminal. Hover over the chat and scroll without clicking, both while recording and during review. If you click into Codex, press F8 there once to return focus to the recorder. Detaching the recording client or switching tmux windows discards an unconfirmed recording. Finish or cancel it before saving a new workspace layout.
+The controls use a temporary pane **below the chat** in the same terminal. Hover over the chat and scroll without clicking, both while recording and during review. If you click into Codex, press F8 there once to return focus to the recorder. The microphone keeps recording when you switch tabs in the same tmux session. Return to the original tab to stop, review, send or discard. Detaching the recorder client discards unconfirmed audio. Finish or cancel it before saving a new workspace layout.
 
 After you confirm **A** or **D**, you can switch tmux windows in the same session while the audio is being prepared. The recorder checks the original pane and chat again before sending once. Keep the original client attached. For **Enter**, stay on the recording window through the transcript preview and delivery.
 

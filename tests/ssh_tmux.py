@@ -162,6 +162,9 @@ if sys.argv[2]=="play":
     time.sleep(.3)
 else:
     base.with_suffix(".started").write_text(str(os.getpid()))
+    while (base.parent/"stream").exists():
+        os.write(1,(b"B" if (base.parent/"away").exists() else b"A")*3200)
+        time.sleep(.1)
     for _ in range(3601 if sys.argv[3]=="H" else 1):
         os.write(1,sys.argv[3].encode()*32000)
     time.sleep(35)
@@ -218,7 +221,12 @@ voice.main()
             r'/[^\s";]*/direct/voice[.]py', str(work / "panel.py"), (direct / "tmux.conf").read_text()
         )
         assert count == 1 and "voice.py" not in config
-        (work / "test.conf").write_text(config)
+        (work / "test.conf").write_text(config + """
+bind-key -n PageDown next-window
+bind-key -n PageUp previous-window
+bind-key -n S-PageDown send-keys PageDown
+bind-key -n S-PageUp send-keys PageUp
+""")
         command = [TMUX, "-S", str(sock), "-f", str(work / "test.conf")]
 
         def mux(*args):
@@ -337,16 +345,6 @@ voice.main()
                     idle()
                     assert mux("list-keys", "-T", "root") == bindings
                 print("PASS origin-specific capture, replay and discard with no model requests", flush=True)
-                for reviewing in (False, True):
-                    recording(first, "X")
-                    if reviewing:
-                        review(first)
-                    subprocess.run([*outer, "new-window", "-n", "hidden", "sleep 30"], env=env, check=True)
-                    idle()
-                    subprocess.run([*outer, "kill-window", "-t", "outer:hidden"], env=env, check=True)
-                    clients(4)
-                    assert not provider.requests
-                print("PASS hiding local tmux stops remote capture or review without ending SSH", flush=True)
                 # A second window on the same server, with independent focus.
                 mux(
                     "new-session",
@@ -377,6 +375,67 @@ voice.main()
                 mux("switch-client", "-c", second_tty, "-t", "test")
                 mux("kill-session", "-t", "side")
                 print("PASS two concurrent recorders keep distinct audio, keys and cleanup", flush=True)
+                def outside(*args):
+                    return subprocess.check_output(
+                        [*outer, *args], env=env, cwd=work, text=True, timeout=3
+                    ).strip()
+
+                for run in (mux, outside):
+                    run("new-window", "-d", "-n", "away", "sleep 120")
+
+                def excursion(term, run, shifted=False):
+                    original = run("display", "-p", "#{window_id}")
+                    suffix = b";2~" if shifted else b"~"
+                    term.key(b"\x1b[6" + suffix)
+                    wait(lambda: run("display", "-p", "#{window_name}") == "away")
+                    (work / "away").touch()
+                    term.key(b"ad \r")
+                    time.sleep(1.65)
+                    assert run("display", "-p", "#{window_name}") == "away"
+                    (work / "away").unlink()
+                    term.key(b"\x1b[5" + suffix)
+                    wait(lambda: run("display", "-p", "#{window_id}") == original)
+                    time.sleep(.4)
+
+                for term, ident, run in ((local, "L", mux), (first, "X", outside), (first, "X", mux)):
+                    before = len(provider.requests)
+                    (work / "stream").touch()
+                    recording(term, ident)
+                    excursion(term, run, term is first and run is mux)
+                    combined = term is first and run is mux
+                    if combined:
+                        excursion(term, outside)
+                    screen("Stop and review")
+                    review(term, F8)
+                    (work / "stream").unlink()
+                    excursion(term, run, term is first and run is mux)
+                    screen("Confirm and send")
+                    path = work / f"{ident}.replay"
+                    path.unlink(missing_ok=True)
+                    term.key(b" ")
+                    wait(lambda: path.is_file() and path.stat().st_size > 0)
+                    screen("Confirm and send")
+                    time.sleep(.55)
+                    clip = path.read_bytes()
+                    pattern = b"A+B+A+B+A+" if combined else b"A+B+A+"
+                    assert re.fullmatch(pattern, clip), "Missing samples before, during or after switch"
+                    assert len(provider.requests) == before
+                    if run is outside:
+                        term.key(b"\x1b")
+                        idle()
+                        assert len(provider.requests) == before
+                    else:
+                        term.key(b"a")
+                        idle()
+                        wait(lambda: len(provider.requests) == before + 1)
+                        sent = [x for x in provider.requests[-1]["input"] if x.get("role") == "user"][-1]
+                        assert voice.encode(clip, False)["url"] in str(sent)
+                        watch.confirm(tid)
+                    clients(4)
+                    print("PASS recording and review across tab switches", ident, run.__name__, flush=True)
+                for run in (mux, outside):
+                    run("kill-window", "-t", ":away")
+                assert mux("list-keys", "-T", "root") == bindings
                 for term, ident, key in ((second, "Y", b"d"), (first, "X", b"a"), (first, "X", b"\r")):
                     before = len(provider.requests)
                     recording(term, ident)
@@ -396,7 +455,7 @@ voice.main()
                     # Drain the synthetic observer, as an attached Codex UI would do.
                     watch.confirm(tid)
                     if key == b"\r":
-                        # The working chat has history from the two previous direct sends.
+                        # The working chat has history from previous direct sends.
                         last = [x for x in provider.requests[-1]["input"] if x.get("role") == "user"][-1]
                         assert "input_audio" not in str(last)
                         assert "Checking a test voice message" in str(last)
@@ -421,6 +480,20 @@ voice.main()
                 idle()
                 assert mux("list-keys", "-T", "root") == bindings and len(provider.requests) == before
                 print("PASS reconnect gets a fresh route and keeps the original tmux window", flush=True)
+                # The outer server keeps SSH alive after the local terminal goes away.
+                # The recorder must still discard the hidden clip and leave SSH usable.
+                (work / "stream").touch()
+                recording(first, "X")
+                outside("new-window", "-n", "hidden", "sleep 30")
+                time.sleep(1.6)
+                screen("Stop and review")
+                outside("detach-client", "-s", "outer")
+                idle()
+                (work / "stream").unlink()
+                clients(4)
+                assert len(provider.requests) == before
+                assert mux("list-keys", "-T", "root") == bindings
+                print("PASS hidden SSH capture discarded on outer detach while SSH stayed connected", flush=True)
                 if sys.argv[1:] == ["--accelerated"]:
                     hour = attach([*PY, str(work / "terminal.py"), "H", *target])
                     clients(5)

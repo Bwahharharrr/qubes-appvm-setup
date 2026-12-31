@@ -207,8 +207,7 @@ with patch.object(voice,'Client') as client,patch.object(voice,'pane_title') as 
         raise SystemExit('A stale ID selected the only remaining chat')
 print('Duplicate names auto-routed by ID. Missing, switched and colliding IDs blocked delivery.')
 
-# Only confirmed direct audio can continue in another window of the same
-# client and session. In particular Enter still requires a visible preview.
+# Capture and review may continue while hidden. Enter still requires a visible preview.
 with patch.object(voice,'mux') as mux,patch.dict(os.environ,TMUX_PANE='%23'):
     attached='12 $1 @3 /dev/pts/7 100'
     elsewhere='12 $1 @4 /dev/pts/7 100'
@@ -217,6 +216,15 @@ with patch.object(voice,'mux') as mux,patch.dict(os.environ,TMUX_PANE='%23'):
     panel=voice.Panel('%22','12','0','100')
     mux.side_effect=[elsewhere,original]
     require(panel.check(force=True,direct=True),'Expected a confirmed background send')
+    panel.keeping_clip=True
+    mux.side_effect=[elsewhere,original]
+    require(panel.check(force=True),'Expected hidden capture or review')
+    with patch.object(voice,'panel_state',panel),patch.object(voice.select,'select',return_value=([0],[],[])), \
+            patch.object(voice.termios,'tcflush') as flush:
+        mux.side_effect=[elsewhere,original]
+        require(voice.key()=='','Hidden recorder accepted a key')
+        flush.assert_called_once()
+    panel.keeping_clip=False
     for direct,replies,reason in (
             (False,[elsewhere],'window_hidden'),
             (True,['123 $1 @3'],'client_detached'),
