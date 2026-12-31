@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 204" width="960" height="204" role="img" aria-labelledby="title desc">
+  <title id="title">Workspace recovery, F8 voice and SSH audio</title>
+  <desc id="desc">A split terminal with a restore arrow, a microphone between sound waves, and a laptop linked to a remote qube.</desc>
+  <defs>
+    <radialGradient id="sea" cx="50%" cy="36%" r="74%">
+      <stop stop-color="#073554"/>
+      <stop offset="1" stop-color="#021021"/>
+    </radialGradient>
+    <linearGradient id="ice" x2="0.7" y2="1">
+      <stop stop-color="#8bffff"/>
+      <stop offset="1" stop-color="#329be9"/>
+    </linearGradient>
+  </defs>
+  <g fill="url(#sea)">
+    <rect width="312" height="204" rx="14"/>
+    <rect x="324" width="312" height="204" rx="14"/>
+    <rect x="648" width="312" height="204" rx="14"/>
+  </g>
+  <g stroke-linecap="round" stroke-linejoin="round" stroke-width="4" fill="none">
+    <!-- Saved tmux layout -->
+    <g stroke="#75cfff">
+      <rect x="77" y="33" width="145" height="97" rx="9" fill="#031729"/>
+      <path d="M77 55H222M156 55V130M156 90H222" stroke-width="3"/>
+      <path d="M92 44h1m10 0h1m10 0h1M92 72l8 7-8 7m15 0h14" stroke="#61fff0"/>
+      <path d="M170 72h34m-34 34h12" stroke="#408bbe"/>
+    </g>
+    <circle cx="216" cy="113" r="32" fill="#06263e"/>
+    <path d="M197 104a21 21 0 1 1 0 18m-1-31v14h14" stroke="#5effec" stroke-width="6"/>
+    <!-- Live audio level -->
+    <path stroke="url(#ice)" stroke-width="6" d="M371 78v6m11-19v32m11-51v70m11-58v46m11-29v12m11-24v36m108-36v36m11-24v12m11-32v52m11-63v74m11-55v36m11-21v6"/>
+    <rect x="459" y="28" width="42" height="73" rx="21" fill="url(#ice)"/>
+    <path stroke="#95faff" stroke-width="6" d="M443 77a37 37 0 0 0 74 0m-37 37v19m-18 0h36"/>
+    <path stroke="#08517a" d="M460 55h10m-10 12h10m20-12h10m-10 12h10"/>
+    <!-- f8-ssh route -->
+    <g stroke="#75cfff">
+      <rect fill="#031729" x="691" y="51" width="84" height="58" rx="5"/>
+      <path d="M690 109h86l9 11H681z" fill="#124c74"/>
+      <path d="M711 74l8 7-8 7m15 0h16" stroke="#61fff0"/>
+    </g>
+    <path stroke="#61fff0" stroke-dasharray="2 10" d="M788 82h47"/>
+    <path stroke="#61fff0" d="M831 74l8 8-8 8"/>
+    <g stroke="#84f6ff" stroke-width="3">
+      <path fill="#238ac4" d="M852 59l38-22 38 22-38 22z"/>
+      <path fill="#135987" d="M852 59l38 22v44l-38-22z"/>
+      <path fill="#062e57" d="M890 81l38-22v44l-38 22z"/>
+    </g>
+  </g>
+  <g fill="#effaff" font-family="Arial, sans-serif" font-size="28" font-weight="bold" text-anchor="middle">
+    <text x="156" y="179">Workspace</text>
+    <text x="480" y="179">F8 voice</text>
+    <text x="804" y="179">SSH audio</text>
+  </g>
+</svg>

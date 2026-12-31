@@ -1,10 +1,16 @@
-# Qubes AppVM setup
+# ![Qubes AppVM setup — tmux, Codex and F8 voice](docs/images/orcas.jpg)
 
-Open a new Qubes AppVM in XFCE Terminal with the `main` tmux workspace, Codex in the first pane, touchpad scrolling, local clipboard integration and a voice recorder below the chat. New terminals join the same live session. After shutdown, a local snapshot rebuilds the workspace.
+Open XFCE Terminal in your Qubes AppVM and start working in Codex with a saved tmux layout, touchpad scrolling and clipboard integration inside the qube.
 
-**Using Codex on a Mac?** Follow [Install the F8 recorder on macOS](docs/macos.md). It adds the same recording and review controls to the Codex CLI in tmux. Your existing terminal, shell, clipboard and login stay in place.
+[Quick start for Qubes](#quick-start-for-qubes) · [F8 on macOS](docs/macos.md) · [SSH setup](docs/ssh-audio.md) · [Keyboard shortcuts](#daily-use)
 
-**Connecting over SSH?** The normal `./setup install` includes [F8 over SSH](docs/ssh-audio.md) on both ends. From the computer with the microphone, run `f8-ssh user@host` in your usual terminal. F8 and Space use that computer's default microphone and speakers. At the host’s own keyboard, F8 keeps using the local setup. Use ordinary `ssh` for sessions without audio.
+![A split terminal with a restore arrow, a voice waveform and a laptop connected to a remote qube](docs/images/features.svg)
+
+**[Workspace](#what-survives)** · Reopen a terminal to rejoin the live session. After a shutdown, restore your panes, working directories and identifiable Codex chats from a local snapshot.
+
+**[F8 voice](#daily-use)** · Record below the chat while you scroll or switch tabs. The microphone stays on while you’re away. Return to review the clip, then discard it or send audio or text.
+
+**[SSH audio](docs/ssh-audio.md)** · Install on both ends and run `f8-ssh user@host`. Record and listen on your own computer while working in remote Codex. Ordinary `ssh` stays unchanged.
 
 ## Quick start for Qubes
 
