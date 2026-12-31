@@ -2,6 +2,7 @@
 """Exercise the clipboard inside a private nested X display and isolated tmux."""
 
 import os
+import runpy
 import secrets
 import shutil
 import subprocess
@@ -97,6 +98,7 @@ def verify(h):
             (ROOT / "assets/tmux.conf.in")
             .read_text()
             .split("# F8")[0]
+            .replace("__PAGE_KEYS__", runpy.run_path(str(ROOT / "setup"))["page_bindings"](""))
             .replace("__HOME__", str(h))
             .replace("__TMUX__", shutil.which("tmux"))
         )

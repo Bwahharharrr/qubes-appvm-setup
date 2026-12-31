@@ -59,7 +59,10 @@ def run_tests(h, display_env=None):
     def check_page_keys():
         for key, action, scroll in (("PageUp", "previous-window", "page-up"),
                                     ("PageDown", "next-window", "page-down")):
-            assert mux("list-keys", "-T", "root", key).endswith(" " + action)
+            binding = mux("list-keys", "-T", "root", key)
+            assert action in binding and "#{session_windows}" in binding and "send-keys " + key in binding
+            shifted = mux("list-keys", "-T", "root", "S-" + key)
+            assert "send-keys " + key in shifted and "send-keys S-" + key in shifted
             for table in ("copy-mode", "copy-mode-vi"):
                 assert mux("list-keys", "-T", table, key).endswith(" " + scroll)
 
@@ -215,11 +218,13 @@ def run_tests(h, display_env=None):
         # Repair live drift without losing the session or replacing the pane process.
         identity = "#{pid} #{session_id} #{pane_pid}"
         before = mux("display-message", "-p", identity)
+        mux("unbind-key", "-T", "root", "S-PageDown")
         mux("unbind-key", "-T", "root", "PageUp")
-        mux("bind-key", "-T", "root", "PageDown", "previous-window")
+        mux("bind-key", "-T", "root", "PageDown", "next-window")  # legacy static binding
         mux("unbind-key", "-T", "root", "F8")
         drift = run(setup, "check", success=False)
         assert "Active tmux PageUp" in drift and "Active tmux PageDown" in drift, drift
+        assert "Active tmux S-PageDown" in drift, drift
         assert "Active tmux F8" in drift, drift
         # A popup pointing to the correct path still blocks chat scrolling.
         mux("bind-key", "-T", "root", "F8", "display-popup", "-E",

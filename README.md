@@ -50,7 +50,8 @@ To start in a particular project on first launch, add `--start-dir "$HOME/path/t
 | Paste | Ctrl+Shift+V in XFCE Terminal, Ctrl+V in a graphical editor, middle-click for PRIMARY |
 | Recover the previous selection | Ctrl+B then Shift+Y |
 | Detach without leaving programs | Ctrl+B then D |
-| Switch numbered tmux tabs | **Page Up** for the previous tab, **Page Down** for the next. No prefix needed. |
+| Switch tmux tabs | **Page Up** goes back and **Page Down** goes forward. With one local tab and SSH in focus, these keys reach the remote terminal automatically. |
+| Switch remote tabs with multiple local tabs open | **Shift + Page Up / Page Down** sends the plain page key through `ssh` or `f8-ssh`. The remote tmux must bind it to tab switching. |
 | New window or switch with the prefix | Ctrl+B then C, or Ctrl+B then N / P |
 | Rename a Codex chat and its tab | Type `/rename Project name` in Codex and press Enter |
 | Rename just the tmux tab | Ctrl+B then comma, type the name and press Enter |
@@ -66,7 +67,7 @@ The controls use a temporary pane **below the chat** in the same terminal. Hover
 
 After you confirm **A** or **D**, you can switch tmux windows in the same session while the audio is being prepared. The recorder checks the original pane and chat again before sending once. Keep the original client attached. For **Enter**, stay on the recording window through the transcript preview and delivery.
 
-The tmux status bar shows the active window in **bold white on deep blue** unless you already chose a custom style. Page Up and Page Down wrap between the first and last windows. In tmux copy mode they still scroll through history.
+The tmux status bar shows the active window in **bold white on deep blue** unless you already chose a custom style. Page Up and Page Down wrap between the first and last windows. In tmux copy mode they still scroll through history. [See how local and remote tab switching works](docs/installation.md#switching-numbered-tmux-tabs).
 
 In the Qubes `main` workspace, `/rename` updates the numbered tab within a second or two. A manual tmux label stays until the next rename of that chat. The link uses the same final `thread-id` field as F8. See [tab names](docs/workspace.md#codex-tab-names) for split windows and custom titles.
 

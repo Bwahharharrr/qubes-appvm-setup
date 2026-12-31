@@ -2,8 +2,7 @@
 set -g mouse on
 
 # Switch numbered windows without a prefix. Copy mode keeps its page keys.
-bind-key -n PageUp previous-window
-bind-key -n PageDown next-window
+__PAGE_KEYS__
 
 # Highlight the active window unless the user already chose a style.
 if-shell -F '#{==:#{window-status-current-style},default}' {

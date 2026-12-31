@@ -70,14 +70,21 @@ Every installation reloads the managed fragment on a running tmux server, even w
 
 The Qubes installer loads these bindings from `~/.config/qubes-vm-setup/tmux.conf` automatically. No extra lines are needed in `~/.tmux.conf`. On an existing AppVM, follow the [update steps](../README.md#maintenance) and review any conflicting shortcuts listed by `./setup install --dry-run`.
 
-```tmux
-bind-key -n PageUp previous-window
-bind-key -n PageDown next-window
-```
+**Page Up** goes to the previous window and **Page Down** to the next, wrapping at either end. No prefix is needed. With SSH in the focused pane, the number of windows in the current local session determines where the keys go.
 
-With two or more windows open, press **Page Up** for the previous window or **Page Down** for the next. The highlight wraps at either end. These keys work without Ctrl+B in all tmux windows, including Codex and shells. Use the mouse wheel or two fingers to scroll in Codex. In tmux copy mode, both keys still page through history.
+| Local windows | Page Up / Down | Shift + Page Up / Down |
+| --- | --- | --- |
+| Two or more | Switch local windows | Send the plain page key through SSH |
+| One, with `ssh` or `f8-ssh` in focus | Send the plain page key through SSH | Same remote shortcut |
+| One, with a local command in focus | Keep local window navigation | Pass the modified key to the local program |
 
-To check the live bindings, run `tmux list-keys -T root PageUp` and `tmux list-keys -T root PageDown`. tmux may display the key names as `PPage` and `NPage` respectively.
+For example, close the local Codex tab and leave your laptop SSH tab open. Plain Page Up and Page Down now reach the laptop. Open a second local window and plain keys immediately switch local tabs again. Split panes, including the F8 recorder, do not increase the window count. You can leave the SSH connection open throughout.
+
+The receiving terminal decides what to do with a page key. Remote tmux needs its own Page Up and Page Down bindings, such as those in the full Qubes profile. The audio-only client does not install tmux shortcuts. Some terminal emulators reserve Shift + Page for scrollback. The shortcut works when the terminal passes it to tmux. The installer respects explicit Shift bindings in your tmux configuration.
+
+Local copy mode keeps its history keys. Use the wheel or two fingers to scroll in Codex. Automatic forwarding is disabled for synchronized panes to avoid sending the same key to multiple programs.
+
+To check the live bindings, run `tmux list-keys -T root PageUp` and `tmux list-keys -T root PageDown`. tmux may display the key names as `PPage` and `NPage` respectively. Run `./tests/page_keys.py` on Linux to exercise the shortcuts in a private tmux server without connecting to another computer.
 
 ### Migrating an existing tmux workspace
 

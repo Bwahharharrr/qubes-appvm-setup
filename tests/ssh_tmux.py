@@ -7,6 +7,7 @@ import getpass
 import os
 import pty
 import re
+import runpy
 import shutil
 import signal
 import socket
@@ -221,12 +222,8 @@ voice.main()
             r'/[^\s";]*/direct/voice[.]py', str(work / "panel.py"), (direct / "tmux.conf").read_text()
         )
         assert count == 1 and "voice.py" not in config
-        (work / "test.conf").write_text(config + """
-bind-key -n PageDown next-window
-bind-key -n PageUp previous-window
-bind-key -n S-PageDown send-keys PageDown
-bind-key -n S-PageUp send-keys PageUp
-""")
+        bindings_for = runpy.run_path(str(ROOT / "setup"))["page_bindings"]
+        (work / "test.conf").write_text(config + "\n" + bindings_for("") + "\n")
         command = [TMUX, "-S", str(sock), "-f", str(work / "test.conf")]
 
         def mux(*args):
@@ -303,7 +300,9 @@ bind-key -n S-PageUp send-keys PageUp
                 clients(2)
                 second = attach([*PY, str(work / "terminal.py"), "Y", *target])
                 clients(3)
-                plain = attach(["/usr/bin/ssh", "-tt", *target])
+                ordinary = [TMUX, "-S", str(work / "plain.sock"), "-f", str(work / "test.conf")]
+                plain = attach([*ordinary, "new-session", "-s", "plain", "/usr/bin/ssh", "-tt", *target])
+                stack.callback(subprocess.run, [*ordinary, "kill-server"], env=env, stderr=subprocess.DEVNULL)
                 clients(4)
                 print(
                     "PASS local, plain SSH, nested tmux + SSH and direct SSH on one existing window",
@@ -375,10 +374,27 @@ bind-key -n S-PageUp send-keys PageUp
                 mux("switch-client", "-c", second_tty, "-t", "test")
                 mux("kill-session", "-t", "side")
                 print("PASS two concurrent recorders keep distinct audio, keys and cleanup", flush=True)
+
                 def outside(*args):
                     return subprocess.check_output(
                         [*outer, *args], env=env, cwd=work, text=True, timeout=3
                     ).strip()
+
+                # Three remote windows distinguish both directions from wrapping.
+                initial = mux("display", "-p", "#{window_id}")
+                for name in ("middle", "last"):
+                    mux("new-window", "-d", "-n", name, "sleep 120")
+                for term in (first, plain):
+                    for suffix in (b"~", b";2~"):
+                        for number, dest in ((5, "last"), (5, "middle"), (6, "last"), (6, None)):
+                            term.key(b"\x1b[" + str(number).encode() + suffix)
+                            if dest:
+                                wait(lambda: mux("display", "-p", "#{window_name}") == dest)
+                            else:
+                                wait(lambda: mux("display", "-p", "#{window_id}") == initial)
+                mux("kill-window", "-t", ":middle")
+                mux("kill-window", "-t", ":last")
+                print("PASS one local window forwards both directions and Shift over ssh and f8-ssh", flush=True)
 
                 for run in (mux, outside):
                     run("new-window", "-d", "-n", "away", "sleep 120")
@@ -433,8 +449,23 @@ bind-key -n S-PageUp send-keys PageUp
                         watch.confirm(tid)
                     clients(4)
                     print("PASS recording and review across tab switches", ident, run.__name__, flush=True)
-                for run in (mux, outside):
-                    run("kill-window", "-t", ":away")
+                # Drop back to one local window during a recording, without
+                # reconnecting. Plain Page now reaches the remote session.
+                (work / "stream").touch()
+                recording(first, "X")
+                outside("kill-window", "-t", ":away")
+                before = len(provider.requests)
+                excursion(first, mux)
+                screen("Stop and review")
+                review(first)
+                (work / "stream").unlink()
+                excursion(first, mux)
+                screen("Confirm and send")
+                first.key(b"\x1b")
+                idle()
+                assert len(provider.requests) == before
+                mux("kill-window", "-t", ":away")
+                print("PASS closing the other local tab changes routing mid-recording and review", flush=True)
                 assert mux("list-keys", "-T", "root") == bindings
                 for term, ident, key in ((second, "Y", b"d"), (first, "X", b"a"), (first, "X", b"\r")):
                     before = len(provider.requests)

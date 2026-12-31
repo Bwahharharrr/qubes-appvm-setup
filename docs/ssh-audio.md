@@ -51,6 +51,10 @@ A machine used only as an SSH terminal can optionally use `./setup install --cli
 
 Use the [usual review controls](../README.md) to send. **A** sends audio. **D** sends audio and asks for a transcript in the reply. **Enter** sends audio for isolated transcription and displays a preview before delivering text to the working chat. Esc during the preview cancels text delivery. The transcription has already occurred at that point. There is no automatic retry.
 
+## Switching tabs inside SSH
+
+With the full Qubes profile on the connecting computer, **Page Up** and **Page Down** reach the remote terminal when SSH is the only local tmux window. With multiple local windows, use **Shift + Page Up** or **Shift + Page Down** for the remote terminal. Both `ssh` and `f8-ssh` work. The remote tmux must already use page keys for window navigation. See [tab switching](installation.md#switching-numbered-tmux-tabs) for details.
+
 ## How the route works
 
 - The existing single F8 binding passes the pane ID and the pressing [tmux client PID](https://man.openbsd.org/tmux.1#FORMATS). The recorder checks its TTY, connection metadata, creation time, session, window and original Codex pane. It ignores the shared tmux environment, pane shell's SSH variables, hostname and last active client.

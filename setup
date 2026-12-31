@@ -216,6 +216,32 @@ def add_thread_title(text):
     return None
 
 
+def page_bindings(config):
+    """Count windows in the pressing client's session, not panes or server-wide windows."""
+    # tmux may call f8-ssh "python3". Match an exact process name in the
+    # foreground group (+), never a title, command line or background job.
+    ssh = ('/usr/bin/ps -t "#{pane_tty}" -o stat=,comm= | '
+           '/usr/bin/grep -Eq "^[^ ]*[+][[:space:]]+(ssh|f8-ssh)$"')
+    multi = "#{>:#{session_windows},1}"
+    unsynced = "#{==:#{synchronize-panes},0}"
+    lines = []
+    for key, alias, local in (("PageUp", "PPage", "previous-window"),
+                              ("PageDown", "NPage", "next-window")):
+        # The multi-window path is entirely inside tmux. No process probe
+        # unless there is just one window. Never broadcast into synced panes.
+        lines.extend([
+            f"bind-key -n {key} if-shell -F '{multi}' {local} {{",
+            f"    if-shell -F '{unsynced}' {{",
+            f"        if-shell '{ssh}' 'send-keys {key}' '{local}'",
+            "    }",
+            "}",
+        ])
+        # Leave existing Shift shortcuts in the user's own config in charge.
+        if not re.search(rf"(?m)^\s*(?:un)?bind(?:-key)?\s+(?:-n|-T\s+root)\s+S-(?:{key}|{alias})\b", config):
+            lines.append(f"bind-key -n S-{key} if-shell '{ssh}' 'send-keys {key}' 'send-keys S-{key}'")
+    return "\n".join(lines)
+
+
 def plan(settings):
     tmux = settings["tmux"]
 
@@ -234,10 +260,10 @@ def plan(settings):
             "--device=qubes-source", "--device=" + settings["mic"]
         )
 
-    fragment = render("tmux.conf.in")
     loader = 'source-file "' + str(FRAGMENT) + '"'
     main = tmux_config()
     text = read(main)
+    fragment = render("tmux.conf.in").replace("__PAGE_KEYS__", page_bindings(text))
     # Migrate exactly the old reference fragment. Preserve custom lines outside it.
     if fragment in text:
         text = text.replace(fragment, "", 1).rstrip()
@@ -447,6 +473,10 @@ def verify_live(tmux):
         (["show-options", "-sv", "copy-command"], helper),
         (["list-keys", "-T", "prefix", "Y"], helper + " --recover"),
     ]
+    managed_pages = page_bindings(read(tmux_config()))
+    for key in ("PageUp", "PageDown"):
+        if f"bind-key -n S-{key} " in managed_pages:
+            checks.append((["list-keys", "-T", "root", "S-" + key], "send-keys " + key))
     good = True
     for cmd, expected in checks:
         result = run(tmux, *cmd, capture_output=True)
@@ -454,7 +484,13 @@ def verify_live(tmux):
             "display-popup" in result.stdout or result.stdout.count(expected) != 1
             or "#{@voice_client}" not in result.stdout
         )
-        if result.returncode or expected not in result.stdout or wrong_panel:
+        stale_page = False
+        if cmd[-1] in ("PageUp", "PageDown", "S-PageUp", "S-PageDown"):
+            required = ["#{pane_tty}", "ssh|f8-ssh", "send-keys " + cmd[-1]]
+            if not cmd[-1].startswith("S-"):
+                required.extend(["#{session_windows}", "#{synchronize-panes}"])
+            stale_page = any(part not in result.stdout for part in required)
+        if result.returncode or expected not in result.stdout or wrong_panel or stale_page:
             print("[need] Active tmux", cmd[-1], "does not match. Run ./setup install to reload.")
             good = False
     fmt = "#{pane_id} #{mouse} #{alternate_on} #{mouse_any_flag} #{pane_current_command}"
